@@ -1,0 +1,1076 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Pi 2 Motion Studio Pro</title>
+<style>
+  :root {
+    --bg: #050814;
+    --bg2: #0a1024;
+    --glass: rgba(15, 23, 42, 0.78);
+    --card: rgba(18, 28, 52, 0.85);
+    --card-hover: rgba(30, 44, 78, 0.92);
+    --border: rgba(148, 163, 184, 0.16);
+    --text: #f8fafc;
+    --muted: #94a3b8;
+    --cyan: #22d3ee;
+    --blue: #3b82f6;
+    --green: #34d399;
+    --pink: #f472b6;
+    --amber: #fbbf24;
+    --purple: #c084fc;
+    --red: #fb7185;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    background:
+      radial-gradient(ellipse 900px 500px at 15% -10%, rgba(34,211,238,0.16), transparent 65%),
+      radial-gradient(ellipse 800px 500px at 90% 5%, rgba(244,114,182,0.13), transparent 65%),
+      radial-gradient(ellipse 700px 500px at 50% 110%, rgba(168,85,247,0.14), transparent 70%),
+      var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+  .hidden { display: none !important; }
+  button { font-family: inherit; }
+
+  /* ================= LOGIN / CAPTIVE PORTAL VIEW ================= */
+  .login-wrap {
+    min-height: 100vh; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; padding: 24px 16px; gap: 22px;
+  }
+  .login-hero { text-align: center; max-width: 540px; }
+  .logo-badge {
+    display: inline-flex; align-items: center; gap: 10px;
+    background: rgba(34,211,238,0.12); border: 1px solid rgba(34,211,238,0.35);
+    color: var(--cyan); padding: 6px 14px; border-radius: 999px;
+    font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+    margin-bottom: 14px;
+  }
+  .login-hero h1 {
+    font-size: clamp(26px, 5vw, 38px); font-weight: 800; letter-spacing: -0.02em;
+    background: linear-gradient(120deg, #fff 20%, #22d3ee 65%, #f472b6 100%);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .login-hero p { color: var(--muted); font-size: 14px; margin-top: 8px; line-height: 1.5; }
+  .login-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 18px; width: 100%; max-width: 780px;
+  }
+  @media (max-width: 720px) { .login-grid { grid-template-columns: 1fr; } }
+  .portal-card {
+    background: var(--glass); backdrop-filter: blur(18px);
+    border: 1px solid var(--border); border-radius: 20px; padding: 24px;
+    display: flex; flex-direction: column; gap: 14px;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.45);
+  }
+  .portal-card.player { border-color: rgba(52,211,153,0.35); }
+  .portal-card.admin { border-color: rgba(56,189,248,0.3); }
+  .portal-icon {
+    width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center;
+    font-size: 22px; font-weight: 800;
+  }
+  .portal-card.player .portal-icon { background: rgba(52,211,153,0.16); color: var(--green); }
+  .portal-card.admin .portal-icon { background: rgba(56,189,248,0.16); color: var(--cyan); }
+  .portal-card h2 { font-size: 20px; font-weight: 700; }
+  .portal-card p { font-size: 13px; color: var(--muted); line-height: 1.45; }
+  .inp {
+    width: 100%; background: rgba(6, 11, 25, 0.85); color: var(--text);
+    border: 1px solid var(--border); border-radius: 11px; padding: 11px 14px;
+    font-size: 14px; outline: none; transition: border-color .15s;
+  }
+  .inp:focus { border-color: var(--cyan); }
+  .btn-cta {
+    width: 100%; border: none; border-radius: 12px; padding: 13px 16px;
+    font-size: 15px; font-weight: 700; cursor: pointer; color: #fff;
+    transition: transform .12s, filter .15s;
+  }
+  .btn-cta:hover { transform: translateY(-1px); filter: brightness(1.08); }
+  .btn-cta.green { background: linear-gradient(135deg, #059669, #10b981, #22d3ee); }
+  .btn-cta.blue { background: linear-gradient(135deg, #2563eb, #0ea5e9); }
+  .err-msg { color: var(--red); font-size: 12.5px; min-height: 18px; }
+
+  /* ================= MAIN STUDIO SHELL ================= */
+  .shell { max-width: 1360px; margin: 0 auto; padding: 14px 16px 36px; display: flex; flex-direction: column; gap: 14px; }
+  .topbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    background: var(--glass); backdrop-filter: blur(18px);
+    border: 1px solid var(--border); border-radius: 16px; padding: 12px 16px;
+  }
+  .brand { display: flex; align-items: center; gap: 11px; }
+  .dot { width: 11px; height: 11px; border-radius: 50%; background: var(--green); box-shadow: 0 0 12px var(--green); }
+  .dot.offline { background: var(--red); box-shadow: 0 0 12px var(--red); }
+  .brand h1 { font-size: 18px; font-weight: 800; letter-spacing: -0.01em; }
+  .brand span { font-size: 12px; color: var(--muted); display: block; }
+  .role-badge {
+    font-size: 11px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase;
+    padding: 3px 9px; border-radius: 999px; margin-left: 6px;
+  }
+  .role-badge.admin { background: rgba(56,189,248,0.18); color: var(--cyan); border: 1px solid rgba(56,189,248,0.4); }
+  .role-badge.player { background: rgba(52,211,153,0.18); color: var(--green); border: 1px solid rgba(52,211,153,0.4); }
+
+  .pills { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+  .pill {
+    background: rgba(7, 12, 26, 0.78); border: 1px solid var(--border);
+    border-radius: 999px; padding: 5px 11px; font-size: 12px; color: var(--muted);
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .pill b { color: var(--text); }
+  .pill.ok b { color: var(--green); }
+  .pill.warn b { color: var(--amber); }
+
+  .chip {
+    background: var(--card); color: var(--text); border: 1px solid var(--border);
+    border-radius: 10px; padding: 7px 12px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+    transition: all .14s ease; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .chip:hover { background: var(--card-hover); border-color: rgba(148,163,184,0.32); }
+  .chip.active { background: rgba(56,189,248,0.22); border-color: var(--cyan); color: #fff; }
+  .chip.primary { background: linear-gradient(135deg, #0ea5e9, #2563eb); border-color: transparent; color: #fff; }
+  .chip.success { background: linear-gradient(135deg, #059669, #10b981); border-color: transparent; color: #fff; }
+  .chip.purple { background: linear-gradient(135deg, #9333ea, #ec4899); border-color: transparent; color: #fff; }
+  .chip.danger { background: rgba(251,113,133,0.15); border-color: rgba(251,113,133,0.45); color: #fecdd3; }
+
+  /* ================= LAYOUT GRID ================= */
+  .main-grid { display: grid; grid-template-columns: 1.5fr 1fr; gap: 16px; align-items: start; }
+  .main-grid.player-only { grid-template-columns: 1fr; }
+  @media (max-width: 1040px) { .main-grid { grid-template-columns: 1fr; } }
+
+  .panel {
+    background: var(--glass); backdrop-filter: blur(18px);
+    border: 1px solid var(--border); border-radius: 18px; padding: 16px;
+    display: flex; flex-direction: column; gap: 15px;
+  }
+  .section-title {
+    font-size: 11px; font-weight: 800; letter-spacing: 0.08em;
+    text-transform: uppercase; color: var(--muted);
+  }
+
+  /* Now Playing + Score Strip */
+  .hero-bar {
+    display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+    background: linear-gradient(135deg, rgba(15,23,42,0.92), rgba(30,41,59,0.65));
+    border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px;
+  }
+  .hero-now { display: flex; align-items: center; gap: 12px; }
+  .hero-thumb { width: 76px; height: 44px; border-radius: 8px; object-fit: cover; border: 1px solid rgba(255,255,255,0.15); }
+  .hero-now h2 { font-size: 16px; font-weight: 800; }
+  .hero-now small { color: var(--muted); font-size: 12px; display: block; }
+  .score-pills { display: flex; gap: 8px; flex-wrap: wrap; }
+  .stat-mini {
+    background: rgba(5, 9, 20, 0.72); border: 1px solid var(--border); border-radius: 10px;
+    padding: 6px 12px; text-align: center; min-width: 68px;
+  }
+  .stat-mini .lbl { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+  .stat-mini .val { font-size: 18px; font-weight: 800; }
+  .stat-mini .val.sc { color: var(--cyan); }
+  .stat-mini .val.cb { color: var(--amber); }
+  .stat-mini .val.bs { color: var(--green); }
+
+  /* 6 Vibrant Category Tabs */
+  .tabs { display: grid; grid-template-columns: repeat(6, 1fr); gap: 7px; }
+  @media (max-width: 780px) { .tabs { grid-template-columns: repeat(3, 1fr); } }
+  .tab-btn {
+    background: var(--card); color: var(--muted); border: 1.5px solid var(--border);
+    border-radius: 11px; padding: 9px 6px; font-size: 12px; font-weight: 700; cursor: pointer;
+    transition: all .14s ease; text-align: center;
+  }
+  .tab-btn:hover { color: #fff; background: var(--card-hover); }
+  .tab-btn.active { color: #fff; }
+  .tab-btn.active.sports    { background: rgba(52,211,153,0.2); border-color: var(--green); }
+  .tab-btn.active.arcade    { background: rgba(244,63,94,0.2);  border-color: var(--red); }
+  .tab-btn.active.music_art { background: rgba(192,132,252,0.22); border-color: var(--purple); }
+  .tab-btn.active.world     { background: rgba(56,189,248,0.22); border-color: var(--cyan); }
+  .tab-btn.active.pets      { background: rgba(251,191,36,0.2); border-color: var(--amber); }
+  .tab-btn.active.zen       { background: rgba(45,212,191,0.2); border-color: #2dd4bf; }
+
+  /* Visual Nano Banana Artwork Scene Cards */
+  .scene-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .main-grid.player-only .scene-grid { grid-template-columns: repeat(4, 1fr); }
+  @media (max-width: 980px) { .scene-grid, .main-grid.player-only .scene-grid { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 480px) { .scene-grid, .main-grid.player-only .scene-grid { grid-template-columns: 1fr; } }
+
+  .scene-card {
+    background: var(--card); border: 1.5px solid var(--border); border-radius: 14px;
+    overflow: hidden; cursor: pointer; text-align: left; color: var(--text);
+    transition: transform .15s ease, border-color .15s ease, box-shadow .18s ease;
+    display: flex; flex-direction: column;
+  }
+  .scene-card:hover { transform: translateY(-3px); border-color: rgba(255,255,255,0.28); }
+  .scene-card .thumb-wrap { position: relative; aspect-ratio: 16 / 9; overflow: hidden; background: #090e1c; }
+  .scene-card img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .25s ease; }
+  .scene-card:hover img { transform: scale(1.05); }
+  .scene-card .live-tag {
+    position: absolute; top: 8px; right: 8px; font-size: 10px; font-weight: 800;
+    padding: 3px 8px; border-radius: 999px; background: rgba(5,10,22,0.86);
+    border: 1px solid rgba(255,255,255,0.25); color: #fff; display: none;
+  }
+  .scene-card.active .live-tag { display: block; }
+  .scene-card .body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 4px; }
+  .scene-card .title { font-size: 13.5px; font-weight: 800; display: flex; align-items: center; gap: 6px; }
+  .scene-card .dot-s { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+  .scene-card .desc { font-size: 11.5px; color: var(--muted); line-height: 1.35; }
+
+  /* Mode Switcher (Admin — Mode-Aware!) */
+  .mode-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  @media (max-width: 560px) { .mode-grid { grid-template-columns: 1fr; } }
+  .mode-btn {
+    text-align: left; background: var(--card); border: 1.5px solid var(--border);
+    border-radius: 12px; padding: 10px 11px; color: var(--text); cursor: pointer;
+    transition: all .15s ease;
+  }
+  .mode-btn:hover { background: var(--card-hover); }
+  .mode-btn .m-title { font-size: 13px; font-weight: 800; }
+  .mode-btn .m-desc { font-size: 11px; color: var(--muted); margin-top: 3px; line-height: 1.3; }
+  .mode-btn.active.wall   { border-color: var(--cyan); background: rgba(34,211,238,0.14); }
+  .mode-btn.active.floor  { border-color: var(--green); background: rgba(52,211,153,0.14); }
+  .mode-btn.active.mirror { border-color: var(--pink); background: rgba(244,114,182,0.15); }
+
+  .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .cam-stage {
+    position: relative; width: 100%; border-radius: 12px; overflow: hidden;
+    border: 1px solid var(--border); background: #000;
+  }
+  .cam-stage img { width: 100%; display: block; user-select: none; -webkit-user-drag: none; }
+  .cam-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .cam-stage.picking img { cursor: crosshair; }
+  .cam-banner {
+    font-size: 12px; color: var(--cyan); background: rgba(15,23,42,0.92);
+    border: 1px solid rgba(34,211,238,0.45); border-radius: 9px; padding: 8px 10px; display: none;
+  }
+  .cam-banner.show { display: block; }
+
+  details {
+    background: rgba(8, 13, 28, 0.72); border: 1px solid var(--border);
+    border-radius: 12px; padding: 10px 12px;
+  }
+  summary {
+    cursor: pointer; font-size: 13px; font-weight: 700; color: var(--text);
+    list-style: none; display: flex; justify-content: space-between; align-items: center;
+  }
+  summary::after { content: "+"; color: var(--muted); font-size: 16px; }
+  details[open] summary::after { content: "−"; }
+  .sliders { margin-top: 12px; display: flex; flex-direction: column; gap: 11px; }
+  .slider-row label { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .slider-row label span { color: var(--cyan); font-weight: 700; }
+  input[type=range] { width: 100%; accent-color: var(--cyan); cursor: pointer; }
+
+  .qr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+  .qr-box {
+    background: rgba(255,255,255,0.04); border: 1px solid var(--border); border-radius: 12px;
+    padding: 10px; text-align: center;
+  }
+  .qr-box img { width: 132px; height: 132px; border-radius: 8px; background: #fff; padding: 5px; }
+  .qr-box small { display: block; color: var(--muted); font-size: 11px; margin-top: 6px; }
+
+  /* ================= 5-STEP SETUP & CALIBRATION WIZARD MODAL ================= */
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(3, 6, 16, 0.82); backdrop-filter: blur(8px);
+    display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 100;
+  }
+  .wizard-card {
+    background: #0b1224; border: 1px solid rgba(56,189,248,0.4); border-radius: 20px;
+    max-width: 720px; width: 100%; max-height: 92vh; overflow-y: auto; padding: 22px;
+    display: flex; flex-direction: column; gap: 16px; box-shadow: 0 24px 70px rgba(0,0,0,0.65);
+  }
+  .wiz-steps { display: flex; gap: 6px; }
+  .wiz-pip { flex: 1; height: 5px; border-radius: 99px; background: rgba(148,163,184,0.2); }
+  .wiz-pip.done { background: var(--green); }
+  .wiz-pip.now { background: var(--cyan); }
+  .cam-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 600px) { .cam-pair { grid-template-columns: 1fr; } }
+  .cam-pick-card {
+    background: var(--card); border: 1.5px solid var(--border); border-radius: 12px;
+    padding: 10px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .cam-pick-card img { width: 100%; aspect-ratio: 4/3; object-fit: cover; border-radius: 8px; background: #000; }
+
+  .toast {
+    position: fixed; bottom: 18px; right: 18px; background: #0f172a; color: #fff;
+    border: 1px solid var(--cyan); border-radius: 12px; padding: 11px 16px; font-size: 13px;
+    font-weight: 600; box-shadow: 0 12px 35px rgba(0,0,0,0.5); opacity: 0; pointer-events: none;
+    transition: opacity .2s ease; z-index: 200;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<!-- ==================== VIEW 1: CAPTIVE PORTAL LOGIN ==================== -->
+<div id="view-login" class="login-wrap hidden">
+  <div class="login-hero">
+    <div class="logo-badge">&#10024; <span id="l-ssid">MotionStudio</span> &bull; Interactive Projection &amp; EyeToy</div>
+    <h1>Pi 2 Motion Studio Pro</h1>
+    <p>Choose Player Access to jump straight into 38 motion sports, arcade games, world travel stages, music, pets &amp; zen worlds — or sign in as Admin for setup and dual-camera calibration.</p>
+  </div>
+
+  <div class="login-grid">
+    <div class="portal-card player">
+      <div class="portal-icon">&#127918;</div>
+      <h2>Player Arcade</h2>
+      <p>Browse and launch all 38 interactive games, world travel destinations, instruments, pet toys &amp; zen scenes. Setup &amp; calibration controls stay safely locked.</p>
+      <div id="pin-wrap" class="hidden">
+        <input class="inp" id="inp-pin" type="password" inputmode="numeric" placeholder="Enter Player PIN" autocomplete="off">
+      </div>
+      <div class="err-msg" id="err-player"></div>
+      <button class="btn-cta green" id="btn-player-enter" onclick="loginPlayer()">Enter Game Arcade &rarr;</button>
+    </div>
+
+    <div class="portal-card admin">
+      <div class="portal-icon">&#9881;</div>
+      <h2>Admin Studio &amp; Setup</h2>
+      <p>Full calibration wizard, dual-webcam assignment (Wall/Floor + EyeToy camera), optical-flow tuning, on-screen QR codes &amp; security settings.</p>
+      <input class="inp" id="inp-admin-pw" type="password" placeholder="Admin Password (shown on Pi screen first boot)" autocomplete="current-password" onkeydown="if(event.key==='Enter')loginAdmin()">
+      <div class="err-msg" id="err-admin"></div>
+      <button class="btn-cta blue" onclick="loginAdmin()">Sign In as Admin &rarr;</button>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== VIEW 2 & 3: STUDIO PORTAL ==================== -->
+<div id="view-app" class="shell hidden">
+  <header class="topbar">
+    <div class="brand">
+      <div class="dot" id="conn-dot"></div>
+      <div>
+        <h1>Motion Studio Pro <span class="role-badge player" id="role-badge">PLAYER</span></h1>
+        <span id="brand-sub">38 GPU-Accelerated Interactive Experiences</span>
+      </div>
+    </div>
+
+    <div class="pills">
+      <span class="pill admin-only hidden">GPU <b id="p-gfps">--</b></span>
+      <span class="pill admin-only hidden">CAM <b id="p-cfps">--</b></span>
+      <span class="pill admin-only hidden">Temp <b id="p-temp">--</b></span>
+      <span class="pill ok admin-only hidden" id="p-pwr-wrap">Power <b id="p-pwr">OK</b></span>
+      <button class="chip purple admin-only hidden" onclick="openWizard()">&#10024; Setup Wizard</button>
+      <button class="chip admin-only hidden" id="btn-view-toggle" onclick="togglePlayerPreview()">Player View</button>
+      <button class="chip" id="btn-audio" onclick="toggleAudio()">&#128266; Sound</button>
+      <button class="chip" id="btn-pause" onclick="togglePause()">&#9208; Pause</button>
+      <button class="chip player-only-btn hidden" onclick="showAdminPrompt()">&#128274; Admin</button>
+      <button class="chip danger" onclick="logout()">Sign Out</button>
+    </div>
+  </header>
+
+  <main class="main-grid" id="main-grid">
+    <!-- LEFT: Visual Game & Experience Catalog -->
+    <section class="panel">
+      <div class="hero-bar">
+        <div class="hero-now">
+          <img class="hero-thumb" id="now-thumb" src="" alt="Active scene">
+          <div>
+            <h2 id="now-name">Stadium Soccer</h2>
+            <small id="now-desc">Loading studio...</small>
+          </div>
+        </div>
+        <div class="score-pills">
+          <div class="stat-mini" id="box-score"><div class="lbl">Score</div><div class="val sc" id="st-score">0</div></div>
+          <div class="stat-mini" id="box-combo"><div class="lbl">Combo</div><div class="val cb" id="st-combo">x1</div></div>
+          <div class="stat-mini" id="box-best"><div class="lbl">Best</div><div class="val bs" id="st-best">0</div></div>
+        </div>
+      </div>
+
+      <!-- Quick Player Controls -->
+      <div class="btn-row">
+        <button class="chip" onclick="sendPlay({reset_scene:true}, 'Reset!')">&#8634; Reset Game</button>
+        <button class="chip" id="btn-clear-action" onclick="sendPlay({clear_canvas:true}, 'Canvas / Room Ref Updated!')">&#10024; Clear / Snap Room</button>
+        <div class="pill" style="flex:1;min-width:170px;justify-content:space-between;">
+          <span>Speed <b id="v-speed">1.0x</b></span>
+          <input type="range" min="50" max="170" value="100" id="s-speed" style="width:110px" oninput="onSpeedSlider(+this.value)">
+        </div>
+      </div>
+
+      <!-- 6 Rich Category Tabs -->
+      <div class="tabs">
+        <button class="tab-btn sports"    id="tab-sports"    onclick="setTab('sports')">&#9917; Sports</button>
+        <button class="tab-btn arcade"    id="tab-arcade"    onclick="setTab('arcade')">&#127918; Arcade</button>
+        <button class="tab-btn music_art" id="tab-music_art" onclick="setTab('music_art')">&#127925; Music &amp; Art</button>
+        <button class="tab-btn world"     id="tab-world"     onclick="setTab('world')">&#127758; World Stage</button>
+        <button class="tab-btn pets"      id="tab-pets"      onclick="setTab('pets')">&#128062; Pets</button>
+        <button class="tab-btn zen"       id="tab-zen"       onclick="setTab('zen')">&#127807; Zen</button>
+      </div>
+
+      <div class="scene-grid" id="scene-grid"></div>
+    </section>
+
+    <!-- RIGHT: ADMIN-ONLY MODE-AWARE STUDIO CONTROLS -->
+    <aside class="panel admin-panel hidden" id="admin-panel">
+      <div>
+        <p class="section-title">Projection &amp; Camera Mode (Shows Mode-Specific Controls)</p>
+        <div class="mode-grid" style="margin-top:8px">
+          <button class="mode-btn wall" id="m-wall" onclick="setAdmin({view_mode:'wall'}, 'Wall / Screen Mode')">
+            <div class="m-title">&#9635; Wall / Screen</div>
+            <div class="m-desc">Projection cam aimed at monitor or wall.</div>
+          </button>
+          <button class="mode-btn floor" id="m-floor" onclick="setAdmin({view_mode:'floor'}, 'Floor Projection Mode')">
+            <div class="m-title">&#11035; Floor Mode</div>
+            <div class="m-desc">Overhead projection cam mapped to floor.</div>
+          </button>
+          <button class="mode-btn mirror" id="m-mirror" onclick="setAdmin({view_mode:'mirror'}, 'EyeToy Mirror Mode')">
+            <div class="m-title">&#128065; EyeToy Mirror</div>
+            <div class="m-desc">2nd camera facing players &amp; World Stage.</div>
+          </button>
+        </div>
+      </div>
+
+      <!-- MODE-SPECIFIC: WALL & FLOOR CALIBRATION SECTION -->
+      <div id="mode-proj-box" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
+        <p class="section-title" id="proj-title">Wall / Screen Calibration &amp; Scale</p>
+        <div class="btn-row">
+          <button class="chip primary" onclick="triggerAutoCalib()">&#127919; 9-Point Auto-Calibrate</button>
+          <button class="chip success" id="btn-4pt" onclick="toggleManualPick()">&#9998; Click 4 Corners</button>
+          <button class="chip" id="btn-grid" onclick="toggleAdminFlag('show_grid')">Alignment Grid</button>
+          <button class="chip danger" onclick="clearCalib()">Clear Cal</button>
+        </div>
+        <div class="btn-row">
+          <button class="chip" id="sz-small" onclick="applyScreenSize('small')">Desk Monitor</button>
+          <button class="chip" id="sz-medium" onclick="applyScreenSize('medium')">Medium TV</button>
+          <button class="chip" id="sz-huge" onclick="applyScreenSize('huge')">Huge 120&Prime;+ Wall</button>
+          <button class="chip hidden" id="btn-floor-rot" onclick="toggleAdminFlag('floor_rotate_180')">Floor 180&deg; Flip</button>
+        </div>
+        <div style="font-size:12px;color:var(--muted)">Status: <b id="calib-status" style="color:#fff">--</b></div>
+      </div>
+
+      <!-- MODE-SPECIFIC: EYETOY MIRROR SECTION -->
+      <div id="mode-mirror-box" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
+        <p class="section-title">EyeToy Player-Facing Camera Controls</p>
+        <div class="btn-row">
+          <button class="chip" id="btn-flip" onclick="toggleAdminFlag('flip_h')">Mirror Flip: ON</button>
+          <button class="chip purple" onclick="sendPlay({clear_canvas:true}, 'Captured empty room for World Stage green-screen!')">&#128247; Snap Room (Green-Screen)</button>
+        </div>
+        <div class="slider-row">
+          <label>Live Camera Opacity in Games <span id="v-alpha">38%</span></label>
+          <input type="range" min="15" max="100" value="38" id="s-alpha" oninput="onAdminSlider('mirror_alpha', +this.value)">
+        </div>
+      </div>
+
+      <!-- LIVE CAMERA & FLOW MONITOR -->
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <p class="section-title">Live Camera &amp; Optical-Flow Feed</p>
+          <button class="chip" style="padding:4px 9px;font-size:11px" onclick="swapCameras()">&#8644; Swap Cams</button>
+        </div>
+        <div class="cam-banner" id="pick-banner">Click 4 corners on TOP camera view: <b>Top-Left &rarr; Top-Right &rarr; Bottom-Right &rarr; Bottom-Left</b></div>
+        <div class="cam-stage" id="cam-stage">
+          <img id="cam-img" alt="Live camera preview">
+          <canvas id="pick-canvas" width="320" height="420"></canvas>
+        </div>
+      </div>
+
+      <!-- DISPLAY & TRACKING QUICK TOGGLES -->
+      <div class="btn-row">
+        <button class="chip" id="pr-motion" onclick="setAdmin({track_mode:'motion'}, 'Optical Flow Motion')">Optical Flow</button>
+        <button class="chip" id="pr-light" onclick="setAdmin({track_mode:'bright'}, 'Flashlight / Wand Mode')">Flashlight / Wand</button>
+        <button class="chip" id="btn-aura" onclick="toggleAdminFlag('show_aura')">Motion Aura</button>
+        <button class="chip" id="btn-hud" onclick="toggleAdminFlag('minimal_hud')">Minimal HUD</button>
+        <button class="chip" id="btn-qr-hdmi" onclick="toggleAdminFlag('show_qr_overlay')">QR On Pi Screen</button>
+      </div>
+
+      <!-- FINE-TUNE SENSITIVITY -->
+      <details>
+        <summary>Optical-Flow Sensitivity &amp; Smoothing</summary>
+        <div class="sliders">
+          <div class="slider-row">
+            <label>Motion Sensitivity (lower = more sensitive) <span id="v-thresh">26</span></label>
+            <input type="range" min="8" max="80" value="26" id="s-thresh" oninput="onAdminSlider('threshold', +this.value)">
+          </div>
+          <div class="slider-row">
+            <label>Min Object Size (filters tiny flicker) <span id="v-area">34</span></label>
+            <input type="range" min="4" max="240" value="34" id="s-area" oninput="onAdminSlider('min_area', +this.value)">
+          </div>
+          <div class="slider-row">
+            <label>Cursor Smoothing <span id="v-smooth">30%</span></label>
+            <input type="range" min="0" max="75" value="30" id="s-smooth" oninput="onAdminSlider('smoothing', +this.value)">
+          </div>
+          <div class="slider-row">
+            <label>Flashlight Brightness Threshold <span id="v-bright">225</span></label>
+            <input type="range" min="140" max="250" value="225" id="s-bright" oninput="onAdminSlider('bright_threshold', +this.value)">
+          </div>
+        </div>
+      </details>
+
+      <!-- WI-FI QR CODES & SECURITY SETTINGS -->
+      <details>
+        <summary>Wi-Fi Hotspot QR Codes &amp; Portal Security</summary>
+        <div class="qr-grid">
+          <div class="qr-box">
+            <img id="qr-wifi-img" alt="Wi-Fi QR">
+            <small><b>1. Join Wi-Fi</b><br><span id="wifi-ssid-lbl">MotionStudio</span></small>
+          </div>
+          <div class="qr-box">
+            <img id="qr-url-img" alt="Portal URL QR">
+            <small><b>2. Open Portal</b><br><span id="wifi-url-lbl">192.168.4.1</span></small>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px">
+          <input class="inp" id="sec-pin" type="text" placeholder="Optional Player PIN (leave blank for 1-tap Guest)">
+          <input class="inp" id="sec-admin-pw" type="password" placeholder="New Admin Password (min 6 chars, optional)">
+          <button class="chip primary" style="justify-content:center" onclick="saveSecurity()">Save Security Settings</button>
+        </div>
+      </details>
+    </aside>
+  </main>
+</div>
+
+<!-- ==================== 5-STEP FIRST-TIME SETUP & CALIBRATION WIZARD ==================== -->
+<div id="wizard-modal" class="modal-bg hidden">
+  <div class="wizard-card">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <div>
+        <div class="section-title" id="wiz-kicker">Step 1 of 5 &bull; Guided Setup</div>
+        <h2 id="wiz-title" style="font-size:20px;margin-top:2px">Choose Your Studio Setup</h2>
+      </div>
+      <button class="chip" onclick="closeWizard()">&times; Close</button>
+    </div>
+    <div class="wiz-steps">
+      <div class="wiz-pip" id="wp-1"></div><div class="wiz-pip" id="wp-2"></div>
+      <div class="wiz-pip" id="wp-3"></div><div class="wiz-pip" id="wp-4"></div><div class="wiz-pip" id="wp-5"></div>
+    </div>
+
+    <!-- Step 1: Installation Type -->
+    <div id="wiz-s1" class="hidden" style="display:flex;flex-direction:column;gap:12px">
+      <p style="font-size:13px;color:var(--muted)">How is your projector or monitor positioned? You can switch modes anytime from the Admin Studio.</p>
+      <div class="mode-grid">
+        <button class="mode-btn wall" id="wm-wall" onclick="wizPickMode('wall')">
+          <div class="m-title">&#9635; Wall / Monitor</div>
+          <div class="m-desc">Cam 1 faces your wall or desktop monitor.</div>
+        </button>
+        <button class="mode-btn floor" id="wm-floor" onclick="wizPickMode('floor')">
+          <div class="m-title">&#11035; Floor Projection</div>
+          <div class="m-desc">Overhead projector &amp; camera facing floor.</div>
+        </button>
+        <button class="mode-btn mirror" id="wm-mirror" onclick="wizPickMode('mirror')">
+          <div class="m-title">&#128065; EyeToy Mirror</div>
+          <div class="m-desc">Cam 2 faces players for Boxing, Drums &amp; World Travel.</div>
+        </button>
+      </div>
+    </div>
+
+    <!-- Step 2: Dual Webcam Identification & Assignment -->
+    <div id="wiz-s2" class="hidden" style="display:flex;flex-direction:column;gap:12px">
+      <p style="font-size:13px;color:var(--muted)">We detected your connected USB webcams below. Confirm which camera sees your <b>Screen/Floor</b> and which faces <b>Players (EyeToy)</b>.</p>
+      <div class="cam-pair" id="wiz-cam-pair"></div>
+      <div class="btn-row">
+        <button class="chip" onclick="loadWizardCameras()">&#8634; Refresh Live Snapshots</button>
+        <button class="chip primary" onclick="swapCameras().then(loadWizardCameras)">&#8644; Swap Screen &harr; Player Camera</button>
+      </div>
+    </div>
+
+    <!-- Step 3: Framing Check -->
+    <div id="wiz-s3" class="hidden" style="display:flex;flex-direction:column;gap:10px">
+      <p style="font-size:13px;color:var(--muted)">Adjust your <b>Projection Camera</b> until all 4 corners of your monitor or projected screen are clearly visible in the TOP half of the camera view below.</p>
+      <div class="cam-stage"><img id="wiz-aim-img" alt="Framing check"></div>
+    </div>
+
+    <!-- Step 4: Precision Calibration -->
+    <div id="wiz-s4" class="hidden" style="display:flex;flex-direction:column;gap:10px">
+      <p style="font-size:13px;color:var(--muted)">Run <b>9-Point Auto-Calibrate</b> (flashes 9 bright targets for sub-pixel accuracy) — or click <b>Manual 4 Corners</b> if ambient light is very bright.</p>
+      <div class="btn-row">
+        <button class="chip primary" onclick="triggerAutoCalib()">&#127919; Run 9-Point Auto-Calibrate</button>
+        <button class="chip success" onclick="closeWizard(); toggleManualPick();">Manual 4-Corner Click</button>
+      </div>
+      <div class="pill">Calibration Result: <b id="wiz-cal-stat">--</b></div>
+    </div>
+
+    <!-- Step 5: Alignment Verification -->
+    <div id="wiz-s5" class="hidden" style="display:flex;flex-direction:column;gap:10px">
+      <p style="font-size:13px;color:var(--muted)">The <b>Alignment Grid</b> is now live on your display! Wave your hand near each corner — the yellow crosshair should track your hand accurately. Click Finish when ready!</p>
+      <div class="btn-row">
+        <button class="chip" onclick="setAdmin({show_grid:true})">Show Alignment Grid</button>
+        <button class="chip" onclick="setAdmin({show_grid:false})">Hide Grid</button>
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;margin-top:6px">
+      <button class="chip" id="wiz-prev" onclick="wizStep(-1)">&larr; Back</button>
+      <button class="chip success" id="wiz-next" onclick="wizStep(1)">Next &rarr;</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+let catalog = [];
+let cur = {};
+let authState = { authenticated: false, role: null, csrf: '', player_pin_required: false, setup_complete: true };
+let activeTab = 'sports';
+let playerPreview = false;
+let picking = false;
+let pickPts = [];
+let sliderTimers = {};
+let wizIdx = 1;
+let streamStarted = false;
+
+function showToast(msg) {
+  if (!msg) return;
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 2300);
+}
+
+async function apiPost(url, obj) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': authState.csrf || '' },
+    body: JSON.stringify(obj || {})
+  });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+async function initAuth() {
+  try {
+    const me = await (await fetch('/api/auth/me')).json();
+    authState = me;
+    document.getElementById('l-ssid').textContent = me.wifi_ssid || 'MotionStudio';
+    document.getElementById('pin-wrap').classList.toggle('hidden', !me.player_pin_required);
+    document.getElementById('btn-player-enter').textContent = me.player_pin_required
+      ? 'Unlock Game Arcade →' : '1-Tap Enter Game Arcade →';
+
+    if (!me.authenticated) {
+      document.getElementById('view-login').classList.remove('hidden');
+      document.getElementById('view-app').classList.add('hidden');
+      return;
+    }
+    document.getElementById('view-login').classList.add('hidden');
+    document.getElementById('view-app').classList.remove('hidden');
+    await bootStudio();
+  } catch (e) {
+    showToast('Reconnecting to Motion Studio...');
+  }
+}
+
+async function loginPlayer() {
+  document.getElementById('err-player').textContent = '';
+  const pin = document.getElementById('inp-pin').value;
+  const r = await apiPost('/api/auth/login', { role: 'player', pin });
+  if (!r.ok) {
+    document.getElementById('err-player').textContent = r.data.error || 'Access denied';
+    return;
+  }
+  await initAuth();
+}
+
+async function loginAdmin() {
+  document.getElementById('err-admin').textContent = '';
+  const password = document.getElementById('inp-admin-pw').value;
+  const r = await apiPost('/api/auth/login', { role: 'admin', password });
+  if (!r.ok) {
+    document.getElementById('err-admin').textContent = r.data.error || 'Invalid password';
+    return;
+  }
+  document.getElementById('inp-admin-pw').value = '';
+  await initAuth();
+}
+
+async function logout() {
+  await apiPost('/api/auth/logout', {});
+  streamStarted = false;
+  document.getElementById('cam-img').src = '';
+  playerPreview = false;
+  await initAuth();
+}
+
+function showAdminPrompt() {
+  logout();
+}
+
+async function bootStudio() {
+  catalog = await (await fetch('/api/catalog')).json();
+  applyRoleLayout();
+  await refresh();
+  const activeSc = catalog.find(s => s.id === cur.scene);
+  setTab(activeSc ? activeSc.category : 'sports');
+
+  if (authState.role === 'admin') {
+    loadWifiPanel();
+    if (!streamStarted) {
+      document.getElementById('cam-img').src = '/stream.mjpg?t=' + Date.now();
+      streamStarted = true;
+    }
+    if (!authState.setup_complete) {
+      openWizard();
+    }
+  }
+}
+
+function applyRoleLayout() {
+  const isAdmin = authState.role === 'admin';
+  const showAdminUI = isAdmin && !playerPreview;
+  const badge = document.getElementById('role-badge');
+  badge.textContent = showAdminUI ? 'ADMIN' : 'PLAYER';
+  badge.className = 'role-badge ' + (showAdminUI ? 'admin' : 'player');
+
+  document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', !isAdmin));
+  document.querySelectorAll('.player-only-btn').forEach(el => el.classList.toggle('hidden', isAdmin));
+  document.getElementById('admin-panel').classList.toggle('hidden', !showAdminUI);
+  document.getElementById('main-grid').classList.toggle('player-only', !showAdminUI);
+  document.getElementById('btn-view-toggle').textContent = playerPreview ? 'Admin Studio' : 'Player View';
+}
+
+function togglePlayerPreview() {
+  playerPreview = !playerPreview;
+  applyRoleLayout();
+}
+
+function setTab(cat) {
+  activeTab = cat;
+  for (const t of ['sports', 'arcade', 'music_art', 'world', 'pets', 'zen']) {
+    const btn = document.getElementById('tab-' + t);
+    if (btn) btn.className = 'tab-btn ' + t + (t === cat ? ' active' : '');
+  }
+  renderScenes();
+}
+
+function renderScenes() {
+  const grid = document.getElementById('scene-grid');
+  grid.innerHTML = '';
+  const items = catalog.filter(s => s.category === activeTab);
+  for (const s of items) {
+    const isAct = cur.scene === s.id;
+    const rgb = `rgb(${s.accent[0]},${s.accent[1]},${s.accent[2]})`;
+    const btn = document.createElement('button');
+    btn.className = 'scene-card' + (isAct ? ' active' : '');
+    if (isAct) {
+      btn.style.borderColor = rgb;
+      btn.style.boxShadow = `0 0 22px rgba(${s.accent[0]},${s.accent[1]},${s.accent[2]},0.32)`;
+    }
+    btn.onclick = () => selectScene(s);
+    btn.innerHTML = `
+      <div class="thumb-wrap">
+        <img src="${s.thumb}" loading="lazy" alt="${s.name}">
+        <span class="live-tag" style="border-color:${rgb};color:${rgb}">PLAYING</span>
+      </div>
+      <div class="body">
+        <div class="title"><span class="dot-s" style="background:${rgb}"></span>${s.name}</div>
+        <div class="desc">${s.description}</div>
+      </div>`;
+    grid.appendChild(btn);
+  }
+}
+
+async function selectScene(sc) {
+  // World Stage automatically switches to EyeToy player-facing camera when Admin is active
+  if (authState.role === 'admin' && sc.category === 'world' && cur.view_mode !== 'mirror') {
+    await setAdmin({ scene: sc.id, view_mode: 'mirror' }, sc.name + ' (EyeToy Camera)');
+  } else {
+    await sendPlay({ scene: sc.id }, sc.name);
+  }
+}
+
+async function sendPlay(obj, msg) {
+  const r = await apiPost('/api/play', obj);
+  if (r.ok) {
+    if (msg) showToast(msg);
+    refresh();
+  } else if (r.status === 401) {
+    initAuth();
+  }
+}
+
+async function setAdmin(obj, msg) {
+  const r = await apiPost('/api/config', obj);
+  if (r.ok) {
+    if (msg) showToast(msg);
+    refresh();
+  } else {
+    showToast(r.data.error || 'Admin action failed');
+  }
+}
+
+function toggleAudio() { sendPlay({ audio_on: !cur.audio_on }, cur.audio_on ? 'Sound Muted' : 'Sound ON'); }
+function togglePause() { sendPlay({ paused: !cur.paused }, cur.paused ? 'Resumed' : 'Paused'); }
+function toggleAdminFlag(k) { setAdmin({ [k]: !cur[k] }); }
+
+function onSpeedSlider(val) {
+  const sp = (val / 100).toFixed(1);
+  document.getElementById('v-speed').textContent = sp + 'x';
+  clearTimeout(sliderTimers.speed);
+  sliderTimers.speed = setTimeout(() => sendPlay({ game_speed: +sp }), 120);
+}
+
+function onAdminSlider(key, val) {
+  if (key === 'threshold') document.getElementById('v-thresh').textContent = val;
+  if (key === 'min_area') document.getElementById('v-area').textContent = val;
+  if (key === 'smoothing') document.getElementById('v-smooth').textContent = val + '%';
+  if (key === 'bright_threshold') document.getElementById('v-bright').textContent = val;
+  if (key === 'mirror_alpha') document.getElementById('v-alpha').textContent = val + '%';
+  clearTimeout(sliderTimers[key]);
+  sliderTimers[key] = setTimeout(() => setAdmin({ [key]: val }), 110);
+}
+
+function applyScreenSize(sz) {
+  const presets = {
+    small:  { screen_scale: 'small',  min_area: 34, threshold: 26, smoothing: 30 },
+    medium: { screen_scale: 'medium', min_area: 20, threshold: 22, smoothing: 28 },
+    huge:   { screen_scale: 'huge',   min_area: 10, threshold: 18, smoothing: 34 },
+  };
+  setAdmin(presets[sz], 'Scaled for ' + sz.toUpperCase() + ' screen');
+}
+
+async function triggerAutoCalib() {
+  const r = await apiPost('/api/calibrate', {});
+  if (r.ok) showToast('Running 9-point precision calibration — keep clear...');
+}
+
+async function clearCalib() {
+  const r = await apiPost('/api/clear_calib', {});
+  if (r.ok) { showToast('Calibration cleared'); refresh(); }
+}
+
+async function swapCameras() {
+  const r = await apiPost('/api/admin/cameras', { swap: true });
+  if (r.ok) { showToast('Swapped Screen ↔ Player cameras'); refresh(); }
+}
+
+async function loadWifiPanel() {
+  try {
+    const w = await (await fetch('/api/admin/wifi')).json();
+    document.getElementById('wifi-ssid-lbl').textContent = w.ssid + (w.password ? ' (' + w.password + ')' : '');
+    document.getElementById('wifi-url-lbl').textContent = (w.ap_enabled ? w.portal_url : w.eth_url).replace('http://', '');
+    document.getElementById('qr-wifi-img').src = '/api/qr/wifi.png?t=' + Date.now();
+    document.getElementById('qr-url-img').src = '/api/qr/url.png?t=' + Date.now();
+  } catch (e) {}
+}
+
+async function saveSecurity() {
+  const payload = { player_pin: document.getElementById('sec-pin').value };
+  const pw = document.getElementById('sec-admin-pw').value;
+  if (pw) payload.admin_password = pw;
+  const r = await apiPost('/api/admin/auth_settings', payload);
+  if (r.ok) {
+    document.getElementById('sec-admin-pw').value = '';
+    showToast(r.data.message || 'Security saved');
+  } else {
+    showToast(r.data.error || 'Error saving security');
+  }
+}
+
+/* ================= MANUAL 4-CORNER CALIBRATION PICKER ================= */
+function toggleManualPick() {
+  picking = !picking;
+  pickPts = [];
+  document.getElementById('cam-stage').classList.toggle('picking', picking);
+  document.getElementById('pick-banner').classList.toggle('show', picking);
+  document.getElementById('btn-4pt').textContent = picking ? 'Cancel 4-Corner' : '✎ Click 4 Corners';
+  drawPickOverlay();
+}
+
+function drawPickOverlay() {
+  const cv = document.getElementById('pick-canvas');
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  if (!picking || !pickPts.length) return;
+  ctx.strokeStyle = '#34d399'; ctx.lineWidth = 2;
+  ctx.beginPath();
+  pickPts.forEach((p, i) => i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1]));
+  if (pickPts.length === 4) ctx.closePath();
+  ctx.stroke();
+  ['TL', 'TR', 'BR', 'BL'].forEach((lbl, i) => {
+    if (!pickPts[i]) return;
+    ctx.fillStyle = '#22d3ee'; ctx.beginPath(); ctx.arc(pickPts[i][0], pickPts[i][1], 5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 11px sans-serif'; ctx.fillText(lbl, pickPts[i][0] + 7, pickPts[i][1] + 4);
+  });
+}
+
+document.getElementById('cam-img').addEventListener('click', async (ev) => {
+  if (!picking) return;
+  const rect = ev.target.getBoundingClientRect();
+  const nx = (ev.clientX - rect.left) / rect.width;
+  const ny = (ev.clientY - rect.top) / rect.height;
+  if (ny > 240 / 420) { showToast('Click inside the TOP camera image'); return; }
+  pickPts.push([Math.round(nx * 320), Math.round(ny * 420)]);
+  drawPickOverlay();
+  if (pickPts.length === 4) {
+    const r = await apiPost('/api/manual_quad', { points: pickPts });
+    toggleManualPick();
+    if (r.ok) { showToast('4-corner calibration saved!'); refresh(); }
+  }
+});
+
+/* ================= 5-STEP GUIDED SETUP & CALIBRATION WIZARD ================= */
+function openWizard() {
+  wizIdx = 1;
+  document.getElementById('wizard-modal').classList.remove('hidden');
+  renderWizard();
+}
+function closeWizard() {
+  document.getElementById('wizard-modal').classList.add('hidden');
+  document.getElementById('wiz-aim-img').src = '';
+}
+function wizPickMode(m) {
+  setAdmin({ view_mode: m }, 'Selected ' + m.toUpperCase() + ' mode');
+  ['wall', 'floor', 'mirror'].forEach(k => {
+    document.getElementById('wm-' + k).className = 'mode-btn ' + k + (k === m ? ' active' : '');
+  });
+}
+async function loadWizardCameras() {
+  const wrap = document.getElementById('wiz-cam-pair');
+  wrap.innerHTML = '<div style="color:var(--muted);font-size:13px">Capturing live snapshots from all USB cameras...</div>';
+  const info = await (await fetch('/api/admin/cameras')).json();
+  wrap.innerHTML = '';
+  for (const c of info.cameras) {
+    const isScreen = c.id === info.screen_cam_id;
+    const isPlayer = c.id === info.player_cam_id;
+    const tag = isScreen && isPlayer ? 'Both Modes (1 Cam)' : (isScreen ? '✓ Screen / Floor Cam' : (isPlayer ? '✓ Player / EyeToy Cam' : 'Unassigned'));
+    const card = document.createElement('div');
+    card.className = 'cam-pick-card';
+    card.innerHTML = `
+      <div style="font-size:13px;font-weight:700">${c.label}</div>
+      <div style="font-size:11.5px;color:var(--cyan)">${tag}</div>
+      <img src="/api/admin/camera_snap.jpg?cam_id=${encodeURIComponent(c.id)}&t=${Date.now()}" alt="${c.label}">
+      <div class="btn-row">
+        <button class="chip ${isScreen ? 'active' : ''}" onclick="assignCam('screen_cam_id', '${c.id}')">Use for Wall/Floor</button>
+        <button class="chip ${isPlayer ? 'active' : ''}" onclick="assignCam('player_cam_id', '${c.id}')">Use for EyeToy</button>
+      </div>`;
+    wrap.appendChild(card);
+  }
+}
+async function assignCam(field, id) {
+  await apiPost('/api/admin/cameras', { [field]: id });
+  loadWizardCameras();
+}
+
+function renderWizard() {
+  const titles = [
+    '',
+    '1. Choose Your Projection / Mirror Mode',
+    '2. Verify & Assign Dual Webcams',
+    '3. Frame All 4 Screen Corners',
+    '4. Run Precision Calibration',
+    '5. Test Live Alignment & Launch',
+  ];
+  document.getElementById('wiz-kicker').textContent = `Step ${wizIdx} of 5 • Guided Setup Wizard`;
+  document.getElementById('wiz-title').textContent = titles[wizIdx];
+  for (let i = 1; i <= 5; i++) {
+    document.getElementById('wiz-s' + i).classList.toggle('hidden', i !== wizIdx);
+    const pip = document.getElementById('wp-' + i);
+    pip.className = 'wiz-pip' + (i < wizIdx ? ' done' : (i === wizIdx ? ' now' : ''));
+  }
+  document.getElementById('wiz-prev').disabled = wizIdx === 1;
+  document.getElementById('wiz-next').textContent = wizIdx === 5 ? 'Finish & Play ✓' : 'Next →';
+
+  if (wizIdx === 1) {
+    ['wall', 'floor', 'mirror'].forEach(k => {
+      document.getElementById('wm-' + k).className = 'mode-btn ' + k + (k === cur.view_mode ? ' active' : '');
+    });
+  } else if (wizIdx === 2) {
+    loadWizardCameras();
+  } else if (wizIdx === 3) {
+    document.getElementById('wiz-aim-img').src = '/stream.mjpg?w=' + Date.now();
+  } else if (wizIdx === 5) {
+    setAdmin({ show_grid: cur.view_mode !== 'mirror' });
+  }
+}
+
+async function wizStep(delta) {
+  if (wizIdx === 5 && delta > 0) {
+    await apiPost('/api/admin/wizard_complete', {});
+    closeWizard();
+    showToast('Setup complete — have fun!');
+    refresh();
+    return;
+  }
+  wizIdx = Math.max(1, Math.min(5, wizIdx + delta));
+  // If setting up EyeToy Mirror only, skip wall/floor framing & homography steps cleanly!
+  if (cur.view_mode === 'mirror' && (wizIdx === 3 || wizIdx === 4)) {
+    wizIdx = delta > 0 ? 5 : 2;
+  }
+  renderWizard();
+}
+
+/* ================= LIVE STATUS POLLING & MODE-AWARE UI SYNC ================= */
+async function refresh() {
+  if (!authState.authenticated) return;
+  try {
+    const s = await (await fetch('/api/status')).json();
+    cur = s;
+    document.getElementById('conn-dot').className = 'dot';
+
+    const sc = catalog.find(x => x.id === s.scene);
+    if (sc) {
+      document.getElementById('now-name').textContent = sc.name;
+      document.getElementById('now-desc').textContent = sc.description;
+      document.getElementById('now-thumb').src = sc.thumb;
+      const showSc = !!sc.uses_score;
+      document.getElementById('box-score').classList.toggle('hidden', !showSc);
+      document.getElementById('box-combo').classList.toggle('hidden', !showSc);
+      document.getElementById('box-best').classList.toggle('hidden', !showSc);
+      document.getElementById('btn-clear-action').textContent =
+        sc.category === 'world' ? '📷 Snap Empty Room' : '✨ Clear / Re-Rake';
+    }
+    document.getElementById('st-score').textContent = s.score || 0;
+    document.getElementById('st-combo').textContent = 'x' + Math.min(5, 1 + Math.floor((s.combo || 0) / 3));
+    document.getElementById('st-best').textContent = s.best || 0;
+    document.getElementById('btn-audio').textContent = s.audio_on ? '🔊 Sound: ON' : '🔇 Sound: OFF';
+    document.getElementById('btn-audio').className = 'chip' + (s.audio_on ? ' active' : '');
+    document.getElementById('btn-pause').textContent = s.paused ? '▶ Resume' : '⏸ Pause';
+    document.getElementById('btn-pause').className = 'chip' + (s.paused ? ' active' : '');
+    document.getElementById('v-speed').textContent = (+s.game_speed).toFixed(1) + 'x';
+    document.getElementById('s-speed').value = Math.round(s.game_speed * 100);
+
+    // Admin-only dynamic mode-aware rendering
+    if (authState.role === 'admin' && s.game_fps !== undefined) {
+      document.getElementById('p-gfps').textContent = Math.round(s.game_fps);
+      document.getElementById('p-cfps').textContent = Math.round(s.cam_fps);
+      document.getElementById('p-temp').textContent = s.temp;
+      document.getElementById('p-pwr').textContent = s.power_ok ? 'OK' : 'LOW';
+      document.getElementById('p-pwr-wrap').className = 'pill admin-only ' + (s.power_ok ? 'ok' : 'warn');
+
+      ['wall', 'floor', 'mirror'].forEach(m => {
+        document.getElementById('m-' + m).className = 'mode-btn ' + m + (s.view_mode === m ? ' active' : '');
+      });
+
+      // STRICT MODE-AWARE VISIBILITY: Only show options for the active mode!
+      const isMirror = s.view_mode === 'mirror';
+      const isFloor = s.view_mode === 'floor';
+      document.getElementById('mode-proj-box').classList.toggle('hidden', isMirror);
+      document.getElementById('mode-mirror-box').classList.toggle('hidden', !isMirror);
+      document.getElementById('btn-floor-rot').classList.toggle('hidden', !isFloor);
+      document.getElementById('proj-title').textContent = isFloor
+        ? 'Floor Projection Calibration & Orientation'
+        : 'Wall / Screen Calibration & Scale';
+
+      document.getElementById('calib-status').textContent = s.calib_status;
+      document.getElementById('wiz-cal-stat').textContent = s.calib_status;
+
+      ['small', 'medium', 'huge'].forEach(sz => {
+        document.getElementById('sz-' + sz).className = 'chip' + (s.screen_scale === sz ? ' active' : '');
+      });
+      document.getElementById('pr-motion').className = 'chip' + (s.track_mode === 'motion' ? ' active' : '');
+      document.getElementById('pr-light').className = 'chip' + (s.track_mode === 'bright' ? ' active' : '');
+      document.getElementById('btn-grid').className = 'chip' + (s.show_grid ? ' active' : '');
+      document.getElementById('btn-aura').className = 'chip' + (s.show_aura ? ' active' : '');
+      document.getElementById('btn-hud').className = 'chip' + (s.minimal_hud ? ' active' : '');
+      document.getElementById('btn-qr-hdmi').className = 'chip' + (s.show_qr_overlay ? ' active' : '');
+      document.getElementById('btn-flip').textContent = s.flip_h ? 'Mirror Flip: ON' : 'Mirror Flip: OFF';
+      document.getElementById('btn-flip').className = 'chip' + (s.flip_h ? ' active' : '');
+      document.getElementById('btn-floor-rot').className = 'chip' + (isFloor ? '' : ' hidden') + (s.floor_rotate_180 ? ' active' : '');
+
+      document.getElementById('s-thresh').value = s.threshold;
+      document.getElementById('v-thresh').textContent = s.threshold;
+      document.getElementById('s-area').value = s.min_area;
+      document.getElementById('v-area').textContent = s.min_area;
+      document.getElementById('s-smooth').value = s.smoothing;
+      document.getElementById('v-smooth').textContent = s.smoothing + '%';
+      document.getElementById('s-bright').value = s.bright_threshold;
+      document.getElementById('v-bright').textContent = s.bright_threshold;
+      document.getElementById('s-alpha').value = s.mirror_alpha;
+      document.getElementById('v-alpha').textContent = s.mirror_alpha + '%';
+    }
+    renderScenes();
+  } catch (e) {
+    document.getElementById('conn-dot').className = 'dot offline';
+  }
+}
+
+initAuth();
+setInterval(refresh, 1400);
+</script>
+</body>
+</html>

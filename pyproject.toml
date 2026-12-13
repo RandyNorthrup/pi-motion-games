@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pi-motion-studio"
+version = "2.0.0"
+description = "GPU-accelerated dual-webcam interactive projection, EyeToy mirror, world teleport, music, pet play & soothing zen studio for Raspberry Pi"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [{ name = "Randy Northrup" }]
+keywords = ["raspberry-pi", "projection-mapping", "eyetoy", "opencv", "sdl2", "optical-flow", "interactive-games", "captive-portal"]
+dependencies = [
+    "numpy>=1.24",
+    "opencv-python-headless>=4.8",
+    "pygame>=2.5",
+    "Pillow>=10.0",
+    "qrcode>=7.4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.8",
+    "bandit>=1.7",
+]
+
+[tool.setuptools.packages.find]
+include = ["motion_studio*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "S", "B", "UP"]
+ignore = [
+    "E501",  # line length relaxed for readable game layout tables
+    "S311",  # standard pseudo-random is intentional for game physics & visual particles
+    "S104",  # binding 0.0.0.0 is intentional for LAN / Wi-Fi AP captive portal server
+    "S603",  # subprocess calls invoke fixed system utilities (v4l2-ctl, vcgencmd)
+    "S607",  # fixed system tool names on Raspberry Pi OS
+    "S110",  # best-effort hardware telemetry/audio fallbacks
+    "S112",  # best-effort audio driver probing
+    "E701",  # compact single-line physics boundary clamps
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S105", "S106", "S310"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v --tb=short"
+
+[tool.bandit]
+exclude_dirs = ["tests"]
+skips = ["B101", "B104", "B110", "B112", "B311", "B404", "B603", "B607"]

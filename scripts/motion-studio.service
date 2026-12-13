@@ -1,0 +1,21 @@
+[Unit]
+Description=Pi 2 Motion Studio Pro (GPU Interactive Projection & EyeToy Studio)
+After=network-online.target sound.target motion-studio-ap-net.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=randy
+Group=randy
+SupplementaryGroups=video render input audio
+WorkingDirectory=/home/randy
+Environment=SDL_VIDEODRIVER=kmsdrm
+Environment=SDL_AUDIODRIVER=alsa
+Environment=SDL_RENDER_SCALE_QUALITY=1
+Environment=HOME=/home/randy
+ExecStart=/usr/bin/python3 -u -m motion_studio.app
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
