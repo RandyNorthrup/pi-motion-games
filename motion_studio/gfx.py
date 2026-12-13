@@ -290,6 +290,8 @@ class GfxEngine:
                     state.paused = not state.paused
                 elif ev.key == pygame.K_h:
                     state.minimal_hud = not state.minimal_hud
+                elif ev.key == pygame.K_i:
+                    state.show_qr_overlay = not state.show_qr_overlay
                 elif ev.key == pygame.K_m:
                     state.view_mode = "mirror" if state.view_mode == "wall" else "wall"
                     state.set_toast(

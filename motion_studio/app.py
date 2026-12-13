@@ -167,7 +167,8 @@ class StudioState:
         self.show_aura = True
         self.minimal_hud = False
         self.show_grid = False
-        self.show_qr_overlay = not self.setup_complete
+        # QR connect overlay is toggleable on demand from Admin UI (or 'I' key) so it never blocks gameplay
+        self.show_qr_overlay = False
         self.audio_on = True
 
         self.calibrations = {}
