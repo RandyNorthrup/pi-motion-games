@@ -1,0 +1,48 @@
+"""Shared fixtures. Tests never touch the settings of the person who runs them."""
+
+import os
+
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+
+import numpy as np
+import pygame
+import pytest
+
+from motion_studio import config
+from motion_studio.engine.gl import GLError
+from motion_studio.gfx import GfxEngine
+from motion_studio.scenes import SCENES
+from motion_studio.studio import Studio
+
+
+@pytest.fixture(autouse=True)
+def own_settings_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "studio.json")
+
+
+@pytest.fixture()
+def studio():
+    return Studio(SCENES)
+
+
+@pytest.fixture(scope="session")
+def gfx():
+    """The real renderer in a hidden window. CI sets MOTION_STUDIO_NEEDS_GL, so that a lack of OpenGL ES is an error."""
+    try:
+        engine = GfxEngine(hidden=True, vsync=False)
+    except (pygame.error, GLError, OSError) as error:
+        if os.environ.get("MOTION_STUDIO_NEEDS_GL"):
+            raise
+        pytest.skip(f"no OpenGL ES 2: {error}")
+    yield engine
+    pygame.quit()
+
+
+@pytest.fixture()
+def person():
+    """Draws a round person of the given radius into an empty tracking mask."""
+    def draw(x, y, radius=60):
+        yy, xx = np.mgrid[:90, :160] * 8 + 4
+        return ((np.hypot(xx - x, yy - y) < radius) * 255).astype(np.uint8)
+
+    return draw

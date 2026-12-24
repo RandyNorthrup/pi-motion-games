@@ -1,30 +1,30 @@
-# Contributing to Pi 2 Motion Studio Pro
+# Contributing
 
-Thanks for your interest in contributing!
-
-## Local Development Setup
+## Checks
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
 pip install -r requirements-dev.txt
+ruff check motion_studio scripts tests
+bandit -r motion_studio -c pyproject.toml -ll
+python -m pytest
 ```
 
-## Code Quality & Verification
+CI runs the same. The tests draw every scene with the real renderer in a hidden window. Without OpenGL ES 2 those tests are skipped. On a Linux machine without a display, use `xvfb-run -a python -m pytest`.
 
-Run all checks locally before opening a Pull Request (the exact same checks run in GitHub Actions CI):
+## Adding a scene
 
-```bash
-ruff check motion_studio tests
-ruff format --check motion_studio tests
-bandit -r motion_studio -c pyproject.toml
-pytest
-```
+1. Write a subclass of `Scene`, or of `Game` for something with rounds and a score, in the fitting module under `motion_studio/scenes/`, and add it to `SCENES` at the end of that module. The controls, the program and the tests pick it up from there. [`stage.py`](motion_studio/stage.py) explains what a scene can fill in.
+2. Ask `room.field` who is where. `room.blobs` holds single contacts with a velocity.
+3. Put a 1280 × 720 backdrop into `assets/bg` and sprites into a sheet with [`scripts/build_art.py`](scripts/build_art.py).
+4. Run `python scripts/capture_cards.py <scene>` to take its picture for the controls.
 
-## Adding a New Interactive Scene
+## Keeping 60 frames per second
 
-1. Subclass `BaseScene` in the appropriate module under `motion_studio/scenes/` (`sports.py`, `arcade.py`, `pets.py`, `sandbox.py`, `zen.py`, or `creative.py`).
-2. Add a crisp 1280×720 background JPEG in `motion_studio/assets/bg/` and map its key in `SCENE_THUMBS` inside `motion_studio/app.py`.
-3. Register your scene class in `scene_classes` inside `motion_studio/app.py`.
-4. Add a unit test in `tests/test_scenes_physics.py` verifying update/physics invariants and asset presence.
-5. Keep rendering GPU-accelerated (`gfx.draw_tex`, `gfx.draw_rect`, `gfx.draw_text`) so Raspberry Pi 2 maintains 50–60 FPS.
+A Raspberry Pi 3 has about 16 ms for each frame, on one slow core and a small graphics chip.
+
+- Move and draw objects as NumPy arrays with one `sheet.draw(...)`, not in a loop. Neighboring draws from one image are combined into one call.
+- Reading textures is the bottleneck of the graphics chip. A full-screen picture costs almost 3 ms, one of half the size about half of that. Layer few of them, and use `gfx.backdrop(name, share)` for dim or blurred ones.
+- The field only changes when the camera delivers, about every second frame. Sample it when `room.news` is true and remember the result.
+- Things that lie still can be drawn once with `ren.keep(paint)` and shown again with `ren.repeat(kept)`. If they cover much of the screen, paint them onto an offscreen backdrop, as Magic Garden does.
+- Spread other expensive work over several frames.
+- Try it on the device: `python3 -m motion_studio.app --demo 2` there shows simulated players. The controls display the frame rate. With a camera there is a little less time for each frame, so test that as well.

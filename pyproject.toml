@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pi-motion-studio"
-version = "2.0.0"
-description = "GPU-accelerated dual-webcam interactive projection, EyeToy mirror, world teleport, music, pet play & soothing zen studio for Raspberry Pi"
+version = "3.0.0"
+description = "Interactive floor and wall projections for the Raspberry Pi: 30 games and worlds that react to people, tracked with a webcam and controlled from a phone"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
 authors = [{ name = "Randy Northrup" }]
-keywords = ["raspberry-pi", "projection-mapping", "eyetoy", "opencv", "sdl2", "optical-flow", "interactive-games", "captive-portal"]
+keywords = ["raspberry-pi", "projection-mapping", "interactive-floor", "interactive-wall", "opencv", "opengl-es", "optical-flow", "games", "captive-portal"]
 dependencies = [
     "numpy>=1.24",
     "opencv-python-headless>=4.8",
@@ -28,6 +28,12 @@ dev = [
 
 [tool.setuptools.packages.find]
 include = ["motion_studio*"]
+
+[tool.setuptools.package-data]
+motion_studio = [
+    "assets/*.json", "assets/*.png", "assets/audio/*.ogg", "assets/bg/*.jpg", "assets/cards/*.jpg", "assets/fonts/*",
+    "assets/sheets/*.png", "assets/world/*", "web/index.html", "web/portal.*",
+]
 
 [tool.ruff]
 line-length = 120
@@ -47,7 +53,8 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101", "S105", "S106", "S310"]
+"tests/*" = ["S101", "S105", "S106", "S310", "E402"]
+"scripts/*" = ["E402"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

@@ -1,469 +1,279 @@
 #!/usr/bin/env python3
-"""Main entry point for Pi 2 Motion Studio Pro (GPU-accelerated SDL2 VideoCore IV)."""
+"""Motion Studio: the display loop and the start of everything else."""
 
+import argparse
+from collections import deque
+import gc
+import logging
 import os
 from pathlib import Path
 import signal
-import subprocess
+import sys
 import threading
 import time
 
-# Enable hardware bilinear texture scaling on VideoCore IV BEFORE importing pygame!
-os.environ["SDL_RENDER_SCALE_QUALITY"] = "1"
-if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+# Raspberry Pi OS Lite has no desktop. SDL then draws straight to the display.
+if sys.platform == "linux" and not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
     os.environ.setdefault("SDL_VIDEODRIVER", "kmsdrm")
 
-import numpy as np
 import pygame
-from pygame._sdl2.video import Texture
 
+from motion_studio import calibration
 from motion_studio.audio import SoundEngine
-from motion_studio.auth import AuthManager, load_wifi_info
+from motion_studio.auth import AuthManager
 from motion_studio.gfx import GfxEngine
-from motion_studio.qr_util import build_wifi_qr_payload, make_qr_matrix
-from motion_studio.scenes.arcade import (
-    BugSplatScene,
-    FruitSliceScene,
-    LaserHeistScene,
-    PianoJamScene,
-    SynthBeatSlashScene,
-    WhackAMoleScene,
-)
-from motion_studio.scenes.creative import (
-    AirDrawScene,
-    DrumKitScene,
-    make_world_scene_classes,
-)
-from motion_studio.scenes.pets import (
-    CatAutumnLeavesScene,
-    CatButterflyScene,
-    CatFishScene,
-    CatMouseLaserScene,
-    DogBallYardScene,
-    DogBubbleYardScene,
-    DogDigHoleScene,
-)
-from motion_studio.scenes.sandbox import (
-    CosmicGravityScene,
-    FluidInkScene,
-    WinterAuroraScene,
-)
-from motion_studio.scenes.sports import (
-    AirHockeyScene,
-    BowlingScene,
-    BoxingScene,
-    MarblesScene,
-    NeonPinballScene,
-    SoccerScene,
-)
-from motion_studio.scenes.zen import (
-    BioluminescentOceanScene,
-    CameraAimScene,
-    CoralReefScene,
-    RealisticKoiScene,
-    SakuraAuroraScene,
-    ZenSandScene,
-)
-from motion_studio.vision import (
-    SCREEN_H,
-    SCREEN_W,
-    VisionEngine,
-    discover_cameras,
-    load_studio_config,
-    parse_mode_calibration,
-    run_9pt_calibration,
-    save_studio_config,
-)
+from motion_studio.overlays import ConnectCard, Messages
+from motion_studio.program import Program, is_open
+from motion_studio.scenes import CATEGORIES, SCENES
+from motion_studio.simulation import SimulatedVision
+from motion_studio.stage import Room, Scene
+from motion_studio.studio import Studio
+from motion_studio.vision_worker import VisionProcess
 from motion_studio.web.server import start_studio_server
 
-# Map each scene ID to its Nano Banana HD arena thumbnail
-SCENE_THUMBS = {
-    "soccer": "soccer",
-    "air_hockey": "air_hockey",
-    "marbles": "marbles",
-    "bowling": "bowling",
-    "boxing": "boxing",
-    "neon_pinball": "pinball",
-    "beat_slash": "synth_tunnel",
-    "laser_heist": "museum_vault",
-    "fruit_slice": "fruit_dojo",
-    "bug_splat": "bug_garden",
-    "whack_a_mole": "whack_meadow",
-    "piano_jam": "synth_tunnel",
-    "camera_aim": "air_hockey",
-    "pet_cat_mouse": "pet_hardwood",
-    "pet_cat_leaves": "autumn_leaves",
-    "pet_cat_fish": "zen_koi",
-    "pet_cat_butterfly": "whack_meadow",
-    "pet_dog_yard": "pet_dog_yard",
-    "pet_dog_bubbles": "pet_dog_yard",
-    "pet_dog_dig": "pet_dog_yard",
-    "air_draw": "cosmic_nebula",
-    "drum_kit": "concert_stage",
-    "world_paris": "world_paris",
-    "world_rome": "world_rome",
-    "world_germany": "world_germany",
-    "world_antarctica": "world_antarctica",
-    "world_japan": "zen_sakura",
-    "world_mexico": "world_mexico",
-    "world_brazil": "world_brazil",
-    "world_cartoon": "world_cartoon",
-    "fluid_ink": "cosmic_nebula",
-    "cosmic_gravity": "cosmic_nebula",
-    "winter_aurora": "winter_aurora",
-    "zen_koi": "zen_koi",
-    "coral_reef": "coral_reef",
-    "zen_sand": "zen_koi",
-    "zen_ocean": "zen_ocean",
-    "zen_sakura": "zen_sakura",
-}
+log = logging.getLogger(__name__)
+
+FADE_OUT, FADE_IN = 0.22, 0.45
+SETTLE = 0.35           # seconds without contacts after a scene change
+STALE = 0.18            # tracking results older than this do not count
+CAMERA_LOST = 2.5
 
 
-class StudioState:
+def catalog():
+    """What the controls need to know about every scene."""
+    return [
+        {
+            "id": cls.id, "name": cls.name, "category": cls.category, "accent": list(cls.accent), "description": cls.description,
+            "game": hasattr(cls, "seconds"), "versus": getattr(cls, "versus", False), "computer": getattr(cls, "computer", False),
+            "clears": cls.clear is not Scene.clear, "thumb": f"/thumb/{cls.id}.jpg",
+        }
+        for cls in SCENES.values()
+    ]
+
+
+class Pace:
+    """Even time steps. Frames are finished at irregular times, but the display shows them at regular ones."""
+
     def __init__(self):
-        self.lock = threading.Lock()
-        self.running = True
-        self.paused = False
+        self.usual, self.behind = 1 / 60, 0.0
 
-        cfg = load_studio_config()
-        cams = discover_cameras()
-        self.detected_cameras = cams
-        self.setup_complete = bool(cfg.get("setup_complete", False))
-
-        # Auto-assign Dual Webcams by stable USB hardware path (Cam 0 -> Projection, Cam 1 -> Player/EyeToy)
-        saved_screen = cfg.get("screen_cam_id", "")
-        saved_player = cfg.get("player_cam_id", "")
-        cam_ids = [c["id"] for c in cams]
-        if saved_screen in cam_ids:
-            self.screen_cam_id = saved_screen
-        else:
-            self.screen_cam_id = cam_ids[0] if cam_ids else ""
-        if saved_player in cam_ids:
-            self.player_cam_id = saved_player
-        else:
-            self.player_cam_id = cam_ids[1] if len(cam_ids) >= 2 else self.screen_cam_id
-        self.active_cam_id = self.screen_cam_id
-
-        # Persist auto-discovered camera binding
-        if cams and (cfg.get("screen_cam_id") != self.screen_cam_id or cfg.get("player_cam_id") != self.player_cam_id):
-            cfg["screen_cam_id"] = self.screen_cam_id
-            cfg["player_cam_id"] = self.player_cam_id
-            save_studio_config(cfg)
-
-        self.scene_id = "soccer"
-        self.view_mode = cfg.get("view_mode", "wall")  # wall | floor | mirror
-        if self.view_mode not in ("wall", "floor", "mirror"):
-            self.view_mode = "wall"
-        self.track_mode = "motion"    # motion | bright
-        self.screen_scale = "small"   # small | medium | huge
-        self.threshold = 26
-        self.bright_threshold = 225
-        self.min_area = 34
-        self.smoothing = 30
-        self.game_speed = 1.0
-        self.mirror_alpha = 38
-        self.flip_h = True
-        self.floor_rotate_180 = bool(cfg.get("floor_rotate_180", False))
-        self.show_aura = True
-        self.minimal_hud = False
-        self.show_grid = False
-        # QR connect overlay is toggleable on demand from Admin UI (or 'I' key) so it never blocks gameplay
-        self.show_qr_overlay = False
-        self.audio_on = True
-
-        self.calibrations = {}
-        for m in ("wall", "floor"):
-            H, q, st = parse_mode_calibration(cfg, m)
-            if H is not None:
-                self.calibrations[m] = (H, q, st)
-
-        if self.view_mode in self.calibrations:
-            self.homography, self.cam_quad, self.calib_status = self.calibrations[self.view_mode]
-        else:
-            self.homography, self.cam_quad = None, None
-            self.calib_status = (
-                "EyeToy Mirror (player-facing camera)"
-                if self.view_mode == "mirror"
-                else "Not calibrated (using full frame)"
-            )
-
-        self.calibrating = False
-        self.calib_request = False
-
-        self.toast_text = "MOTION STUDIO PRO  •  SCAN QR TO CONNECT"
-        self.toast_color = (52, 211, 153)
-        self.toast_until = time.monotonic() + 3.5
-
-        self.latest_cam_bgr = None
-        self.latest_mirror_rgb = None
-        self.latest_mask = None
-        self.latest_flow = None
-        self.latest_blobs = []
-        self.debug_jpeg = b""
-        self.last_web_activity = time.monotonic()
-        self.cam_fps = 0.0
-        self.game_fps = 0.0
-
-        self.score = 0
-        self.combo = 0
-        self.best = 0
-        self.temp_str = "n/a"
-        self.power_ok = True
-        self.reset_scene_req = False
-        self.clear_canvas_req = False
-
-    def set_toast(self, text, color=(34, 211, 238), dur=2.2):
-        self.toast_text = text
-        self.toast_color = color
-        self.toast_until = time.monotonic() + dur
+    def step(self, passed):
+        passed = min(0.05, passed)
+        self.usual += (passed - self.usual) * 0.05
+        step = min(0.05, max(0.0, self.usual + self.behind * 0.1))
+        self.behind += passed - step
+        return step
 
 
-class TelemetryWorker(threading.Thread):
-    def __init__(self, state: StudioState):
-        super().__init__(daemon=True)
-        self.state = state
+class Telemetry(threading.Thread):
+    """Reads temperature and power state, and saves changed settings, away from the display loop."""
+
+    def __init__(self, studio):
+        super().__init__(daemon=True, name="telemetry")
+        self.studio = studio
+        self.power = next((p.parent / "in0_lcrit_alarm" for p in Path("/sys/class/hwmon").glob("*/name")
+                           if p.read_text(encoding="utf-8").strip() == "rpi_volt"), Path("missing"))
 
     def run(self):
-        while self.state.running:
-            temp_s = "n/a"
-            pwr_ok = True
+        while self.studio.running:
             try:
-                raw = Path("/sys/class/thermal/thermal_zone0/temp").read_text(encoding="utf-8").strip()
-                temp_s = f"{int(raw) / 1000.0:.1f} C"
-            except Exception:
-                pass
-            try:
-                out = subprocess.check_output(["vcgencmd", "get_throttled"], timeout=1).decode().strip()
-                if "=" in out:
-                    pwr_ok = (int(out.split("=")[1], 16) & 0x5) == 0
-            except Exception:
-                pass
-            with self.state.lock:
-                self.state.temp_str = temp_s
-                self.state.power_ok = pwr_ok
-            time.sleep(3.0)
+                self.studio.temp_str = f"{int(Path('/sys/class/thermal/thermal_zone0/temp').read_text(encoding='utf-8')) / 1000:.0f} °C"
+                self.studio.power_ok = int(self.power.read_text(encoding="utf-8")) == 0
+            except (OSError, ValueError):
+                pass  # not a Raspberry Pi
+            self.studio.save()
+            time.sleep(4.0)
 
 
-def _qr_to_gpu_tex(gfx: GfxEngine, payload: str, target_px: int = 196):
-    mat = make_qr_matrix(payload)
-    if mat is None:
-        return None
-    h, w = mat.shape
-    scale = max(2, target_px // max(1, w))
-    img = np.where(mat, 14, 255).astype(np.uint8)
-    big = np.repeat(np.repeat(img, scale, axis=0), scale, axis=1)
-    rgb = np.stack([big, big, big], axis=-1)
-    surf = pygame.image.frombytes(rgb.tobytes(), (rgb.shape[1], rgb.shape[0]), "RGB")
-    tex = Texture.from_surface(gfx.ren, surf)
-    return tex
+class Show:
+    """One scene at a time, a curtain between them, and the studio's own messages on top."""
 
+    def __init__(self, studio, gfx, sound):
+        self.studio, self.gfx, self.sound = studio, gfx, sound
+        self.room, self.program, self.messages = Room(studio.field), Program(), Messages(gfx)
+        self.connect = ConnectCard(gfx)
+        self.scene, self.curtain, self.quiet_until = None, 1.0, 0.0
+        self._started = self._field_ts = time.monotonic()
 
-def draw_qr_connect_overlay(gfx: GfxEngine, qr_wifi_tex, qr_url_tex, wifi: dict, admin_hint: str | None):
-    """Draw a clean floating glassmorphic Wi-Fi & Portal QR connect card on HDMI output."""
-    cw, ch = 560, 315 if admin_hint else 278
-    x = SCREEN_W - cw - 26
-    y = SCREEN_H - ch - 26
-    gfx.draw_rect(x, y, cw, ch, (8, 13, 26, 236))
-    gfx.draw_rect_outline(x, y, cw, ch, (34, 211, 238, 220))
-    gfx.draw_rect(x, y, cw, 3, (34, 211, 238, 255))
+    # -- scenes -------------------------------------------------------------------
+    def open(self, scene_id):
+        """Replace the scene. The old one is freed first: both may not fit into memory."""
+        cls = SCENES[scene_id]
+        self.gfx.ren.clear()
+        self.messages.curtain(cls.name, cls.accent, 1.0)
+        self.gfx.ren.present()
+        self.scene = None
+        gc.unfreeze()
+        gc.collect()
+        self.gfx.ren.collect()
+        started = time.monotonic()
+        self.scene = cls(self.gfx, self.sound)
+        self.scene.best = self.studio.bests.get(scene_id, 0)
+        # Everything that exists now stays for long. Later collections skip it.
+        gc.freeze()
+        log.info("%s ready after %.2f s", scene_id, time.monotonic() - started)
+        self.sound.music(cls.music)
+        self.quiet_until = time.monotonic() + SETTLE
 
-    gfx.draw_text("CONNECT PHONE OR TABLET", x + 18, y + 12, "md", (248, 250, 252))
-    gfx.draw_text("Scan Wi-Fi QR -> Captive Portal opens automatically", x + 18, y + 38, "sm", (148, 163, 184), shadow=False)
+    def _change(self, dt):
+        """Work the curtain. Returns True while the old scene still has to leave."""
+        studio = self.studio
+        if studio.reset_scene_req:
+            studio.reset_scene_req = False
+            self.open(studio.scene_id)
+        if self.scene is not None and self.scene.id == studio.scene_id:
+            self.curtain = max(0.0, self.curtain - dt / FADE_IN)
+            return
+        self.curtain = min(1.0, self.curtain + dt / FADE_OUT) if self.scene is not None else 1.0
+        if self.curtain >= 1.0:
+            self.open(studio.scene_id)
 
-    qsize = 166
-    q1x = x + 24
-    qy = y + 66
-    if qr_wifi_tex is not None:
-        gfx.draw_rect(q1x - 4, qy - 4, qsize + 8, qsize + 8, (255, 255, 255, 255))
-        qr_wifi_tex.draw(dstrect=(q1x, qy, qsize, qsize))
-        gfx.draw_text(f"1. Wi-Fi: {wifi['ssid']}", q1x + qsize * 0.5, qy + qsize + 8, "sm", (52, 211, 153), "center", shadow=False)
+    def _autoplay(self, dt):
+        studio, room = self.studio, self.room
+        if not studio.autoplay or studio.paused or self.scene is None:
+            self.program.stay = 0.0
+            return
+        playlist = studio.playlist or tuple(i for i, cls in SCENES.items() if cls.category != "setup")
+        following = self.program.next_scene(dt, studio.scene_id, playlist, studio.autoplay_minutes * 60,
+                                            phase=getattr(self.scene, "phase", ""), occupied=room.present > 0)
+        if following:
+            studio.open_scene(following)
 
-    q2x = x + 218
-    if qr_url_tex is not None:
-        gfx.draw_rect(q2x - 4, qy - 4, qsize + 8, qsize + 8, (255, 255, 255, 255))
-        qr_url_tex.draw(dstrect=(q2x, qy, qsize, qsize))
-        url_lbl = wifi["portal_url"] if wifi.get("ap_enabled") else wifi["eth_url"]
-        gfx.draw_text(f"2. {url_lbl.replace('http://', '')}", q2x + qsize * 0.5, qy + qsize + 8, "sm", (56, 189, 248), "center", shadow=False)
+    # -- people -------------------------------------------------------------------
+    def _look(self, dt, now):
+        """Take over the newest tracking results."""
+        studio, room = self.studio, self.room
+        with studio.lock:
+            fresh = now - studio.last_tracking_ts < STALE and studio.tracked_scene == studio.scene_id and now > self.quiet_until
+            mirror = studio.view_mode == "mirror"
+            room.blobs = list(studio.latest_blobs) if fresh else []
+            found = studio.latest_field if fresh else None
+            room.mirror = studio.latest_mirror_rgb if mirror else None
+            stamp = studio.last_tracking_ts
+            room.view_mode, room.players = studio.view_mode, 2 if studio.play_mode == "2p" else 1
+            room.mirror_alpha = studio.mirror_alpha / 100
+            if now - studio.latest_cam_ts > CAMERA_LOST:
+                problem = "No picture from the camera. Check its cable."
+            elif mirror:
+                problem = ""
+            elif studio.homography is None:
+                problem = "The camera is not calibrated yet. Start the calibration in the controls."
+            elif not studio.aligned:
+                problem = "The camera has moved. Aim it at the whole picture and calibrate again."
+            else:
+                problem = ""
+            # The camera needs a moment after the start.
+            room.problem = studio.problem = problem if now - self._started > 8 else ""
+        # The field follows the camera, not the display.
+        room.news = stamp != self._field_ts or found is None
+        self._field_ts = stamp
+        if found is None:
+            room.field.fade(min(0.1, dt))
+        elif room.news:
+            room.field.adopt(found)
 
-    # Connection info column on right
-    ix = x + 402
-    gfx.draw_text("WI-FI", ix, qy + 6, "sm", (148, 163, 184), shadow=False)
-    gfx.draw_text(wifi["ssid"], ix, qy + 24, "sm", (248, 250, 252))
-    if wifi.get("password"):
-        gfx.draw_text("PASS", ix, qy + 56, "sm", (148, 163, 184), shadow=False)
-        gfx.draw_text(wifi["password"], ix, qy + 74, "sm", (52, 211, 153))
-    gfx.draw_text("PORTAL", ix, qy + 108, "sm", (148, 163, 184), shadow=False)
-    portal_short = (wifi["portal_url"] if wifi.get("ap_enabled") else wifi["eth_url"]).replace("http://", "")
-    gfx.draw_text(portal_short, ix, qy + 126, "sm", (56, 189, 248))
+    # -- frames -------------------------------------------------------------------
+    def frame(self, dt, now):
+        """Advance and draw. Returns False while the picture is off."""
+        studio, gfx = self.studio, self.gfx
+        studio.asleep = not is_open(studio.display, studio.open_from, studio.open_until, studio.minute_of_day())
+        self.sound.enabled, self.sound.music_on, self.sound.volume = studio.audio_on and not studio.asleep, studio.music_on, studio.volume / 100
+        self.sound.update()
+        if studio.asleep:
+            gfx.ren.clear()
+            return False
+        self._autoplay(dt)
+        self._change(dt)
+        self._look(dt, now)
+        scene, room = self.scene, self.room
+        if studio.clear_canvas_req:
+            studio.clear_canvas_req = False
+            scene.clear()
+        step = 0.0 if studio.paused else dt * studio.game_speed
+        room.advance(step)
+        scene.advance(step, room)
+        studio.score, studio.best, studio.phase = scene.score, scene.best, getattr(scene, "phase", "")
+        studio.record_best(scene.id, scene.best)
 
-    if admin_hint:
-        gfx.draw_rect(x + 18, y + ch - 42, cw - 36, 30, (30, 41, 59, 240))
-        gfx.draw_rect_outline(x + 18, y + ch - 42, cw - 36, 30, (251, 191, 36, 200))
-        gfx.draw_text(f"FIRST-BOOT ADMIN PASSWORD:  {admin_hint}", x + cw * 0.5, y + ch - 35, "sm", (251, 191, 36), "center", shadow=False)
-
-
-def main():
-    state = StudioState()
-    auth = AuthManager()
-
-    def on_sig(signum, frame):
-        state.running = False
-
-    signal.signal(signal.SIGINT, on_sig)
-    signal.signal(signal.SIGTERM, on_sig)
-
-    gfx = GfxEngine()
-    sound = SoundEngine(enabled=state.audio_on)
-
-    scene_classes = [
-        # Sports (6)
-        SoccerScene, AirHockeyScene, MarblesScene, BowlingScene, BoxingScene, NeonPinballScene,
-        # Arcade & Rhythm (6)
-        SynthBeatSlashScene, LaserHeistScene, FruitSliceScene, BugSplatScene, WhackAMoleScene, CameraAimScene,
-        # Music, Drawing & Sandboxes (6)
-        DrumKitScene, PianoJamScene, AirDrawScene, FluidInkScene, CosmicGravityScene, WinterAuroraScene,
-        # World Stage & Cartoon Teleport (8)
-        *make_world_scene_classes(),
-        # Pets — Cats & Dogs (7)
-        CatMouseLaserScene, CatAutumnLeavesScene, CatFishScene, CatButterflyScene,
-        DogBallYardScene, DogBubbleYardScene, DogDigHoleScene,
-        # Soothing Zen & Aquariums (5)
-        RealisticKoiScene, CoralReefScene, ZenSandScene, BioluminescentOceanScene, SakuraAuroraScene,
-    ]
-    scenes = {cls.id: cls(gfx, sound) for cls in scene_classes}
-    catalog = [
-        {
-            "id": sc.id,
-            "name": sc.name,
-            "category": sc.category,
-            "accent": list(sc.accent),
-            "uses_score": sc.uses_score,
-            "description": sc.description,
-            "thumb": f"/thumb/{SCENE_THUMBS.get(sc.id, 'soccer')}.jpg",
-        }
-        for sc in scenes.values()
-    ]
-
-    vision = VisionEngine(state)
-    vision.start()
-    TelemetryWorker(state).start()
-    srv = start_studio_server(state, catalog, auth, vision=vision, port=8080)
-
-    # Pre-render on-screen Wi-Fi + Portal QR textures
-    wifi_info = load_wifi_info()
-    qr_wifi_tex = _qr_to_gpu_tex(gfx, build_wifi_qr_payload(wifi_info["ssid"], wifi_info.get("password", "")), 166)
-    qr_url = wifi_info["portal_url"] if wifi_info.get("ap_enabled") else wifi_info["eth_url"]
-    qr_url_tex = _qr_to_gpu_tex(gfx, qr_url, 166)
-
-    clock = pygame.time.Clock()
-    fps_frames = 0
-    fps_t0 = time.monotonic()
-
-    while state.running:
-        dt_raw = min(0.05, clock.tick(60) / 1000.0)
-        now = time.monotonic()
-        gfx.pump_events(state)
-
-        with state.lock:
-            do_calib = state.calib_request
-            state.calib_request = False
-            do_reset = state.reset_scene_req
-            state.reset_scene_req = False
-            do_clear = state.clear_canvas_req
-            state.clear_canvas_req = False
-
-            scene_id = state.scene_id
-            paused = state.paused
-            speed_mult = state.game_speed
-            minimal_hud = state.minimal_hud
-            show_grid = state.show_grid
-            show_qr = state.show_qr_overlay
-            sound.enabled = state.audio_on
-            blobs = list(state.latest_blobs)
-            flow = state.latest_flow
-            mirror_rgb = state.latest_mirror_rgb
-            toast_text = state.toast_text
-            toast_color = state.toast_color
-            toast_until = state.toast_until
-            cfps = int(state.cam_fps)
-            gfps = int(state.game_fps)
-
-        if do_calib:
-            run_9pt_calibration(gfx, state)
-            continue
-
-        sc = scenes[scene_id]
-        if do_reset:
-            sc.reset()
-        if do_clear:
-            sc.clear_canvas()
-
-        dt = 0.0 if paused else dt_raw * speed_mult
-        sc.update(dt, now, blobs, flow, state)
-
-        with state.lock:
-            state.score = sc.score
-            state.combo = sc.combo
-            state.best = sc.best
-
-        gfx.ren.draw_color = (6, 9, 18, 255)
         gfx.ren.clear()
-        sc.draw(now, blobs, mirror_rgb, state)
+        scene.render(room, hud=not studio.minimal_hud)
+        if studio.show_grid:
+            gfx.draw_alignment_grid(room.blobs)
+        if studio.paused:
+            self.messages.paused()
+        if self.curtain > 0:
+            self.messages.curtain("", scene.accent, self.curtain)
+        if studio.show_qr_overlay:
+            self.connect.draw(studio.first_password)
+        self.messages.draw(now, studio.toast, "" if scene.category == "setup" else room.problem)
+        return True
 
-        if show_grid:
-            gfx.draw_alignment_grid(blobs)
 
-        if not minimal_hud:
-            mode_colors = {"mirror": (244, 114, 182), "floor": (52, 211, 153), "wall": sc.accent}
-            border_c = mode_colors.get(state.view_mode, sc.accent)
-            gfx.draw_rect(0, 0, SCREEN_W, 54, (8, 12, 24, 215))
-            gfx.draw_rect(0, 53, SCREEN_W, 2, (*border_c, 255))
+def main(arguments=None):
+    parser = argparse.ArgumentParser(description="Interactive projections for walls and floors")
+    parser.add_argument("--demo", type=int, metavar="PLAYERS", help="simulate players instead of using a camera")
+    parser.add_argument("--port", type=int, default=8080, help="port of the controls (default: %(default)s)")
+    parser.add_argument("--hidden", action="store_true", help="draw without a window")
+    options = parser.parse_args(arguments)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    studio = Studio(SCENES)
 
-            left_txt = f"SCORE {sc.score}" if sc.uses_score else sc.name.upper()
-            lw, _ = gfx.draw_text(left_txt, 18, 9, "lg", (248, 250, 252))
+    def stop(_signal, _frame):
+        studio.running = False
 
-            mode_lbl = {"mirror": "EYETOY MIRROR", "floor": "FLOOR MODE", "wall": "WALL / SCREEN"}.get(
-                state.view_mode, "WALL MODE"
-            )
-            bx = max(230, lw + 36)
-            gfx.draw_rect(bx, 12, 162, 28, (20, 30, 50, 235))
-            gfx.draw_rect_outline(bx, 12, 162, 28, (*border_c, 255))
-            gfx.draw_text(mode_lbl, bx + 81, 17, "sm", border_c, "center", shadow=False)
+    signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGTERM, stop)
 
-            if sc.uses_score and sc.combo >= 2:
-                mult = min(5, 1 + sc.combo // 3)
-                gfx.draw_text(f"x{mult} COMBO", bx + 180, 14, "md", (251, 191, 36))
+    auth = AuthManager()
+    if auth.first_boot_admin_password:
+        # Until the first sign-in this card is the only way to learn the password.
+        studio.first_password, studio.show_qr_overlay = auth.first_boot_admin_password, True
+    gfx = GfxEngine(hidden=options.hidden)
+    log.info("renderer: %s", gfx.ren.description)
+    sound = SoundEngine()
+    vision = VisionProcess(studio) if options.demo is None else SimulatedVision(studio, options.demo)
+    vision.start()
+    Telemetry(studio).start()
+    server = start_studio_server(studio, catalog(), auth, vision=vision, categories=CATEGORIES, port=options.port)
+    show = Show(studio, gfx, sound)
 
-            url_hint = wifi_info["portal_url"] if wifi_info.get("ap_enabled") else wifi_info["eth_url"]
-            right_txt = f"{sc.name.upper()}  |  {gfps}/{cfps} FPS  |  Wi-Fi: {wifi_info['ssid']} ({url_hint.replace('http://', '')})"
-            gfx.draw_text(right_txt, SCREEN_W - 18, 17, "sm", (170, 195, 222), "right")
-
-        if show_qr:
-            draw_qr_connect_overlay(gfx, qr_wifi_tex, qr_url_tex, wifi_info, auth.first_boot_admin_password)
-
-        if now < toast_until and toast_text and not show_qr:
-            tw = max(320, len(toast_text) * 14 + 54)
-            bx = SCREEN_W * 0.5 - tw * 0.5
-            by = SCREEN_H - 72
-            gfx.draw_rect(bx, by, tw, 44, (10, 16, 30, 230))
-            gfx.draw_rect_outline(bx, by, tw, 44, (*toast_color, 255))
-            gfx.draw_text(toast_text, SCREEN_W * 0.5, by + 10, "md", (255, 255, 255), "center")
-
-        if paused:
-            gfx.draw_rect(SCREEN_W * 0.5 - 120, SCREEN_H * 0.5 - 38, 240, 76, (10, 16, 30, 235))
-            gfx.draw_rect_outline(SCREEN_W * 0.5 - 120, SCREEN_H * 0.5 - 38, 240, 76, (251, 191, 36, 255))
-            gfx.draw_text("PAUSED", SCREEN_W * 0.5, SCREEN_H * 0.5 - 18, "lg", (251, 191, 36), "center")
-
+    clock, pace = pygame.time.Clock(), Pace()
+    # The display sets the pace. Waiting here as well would use up the time that a slow frame needs to catch up.
+    limit = 60 if options.hidden else 90
+    frames, counted_from = 0, time.monotonic()
+    since_sample = 0
+    shown_at = deque(maxlen=3)  # when the scene copies that are still in flight were on display
+    while studio.running:
+        dt = pace.step(clock.tick(limit) / 1000)
+        now = time.monotonic()
+        gfx.pump_events(studio)
+        if studio.calib_request:
+            studio.calib_request = False
+            calibration.run(gfx, studio)
+            show.quiet_until = time.monotonic() + SETTLE
+            continue
+        awake = show.frame(dt, now)
+        # Vision compares the camera with what was really shown. Every second
+        # frame is enough, if possible one that had no tracking results to digest.
+        since_sample += 1
+        if awake and since_sample > show.room.news + 1 and studio.view_mode != "mirror":
+            since_sample = 0
+            shown_at.append(now)
+            sample = gfx.ren.sample_scene()
+            if sample is not None:
+                vision.show_scene(shown_at[0], sample[1])
         gfx.ren.present()
+        if not awake:
+            time.sleep(0.2)
 
-        fps_frames += 1
-        if now - fps_t0 >= 1.0:
-            with state.lock:
-                state.game_fps = fps_frames / (now - fps_t0)
-            fps_frames = 0
-            fps_t0 = now
+        frames += 1
+        if now - counted_from >= 1.0:
+            studio.game_fps = frames / (now - counted_from)
+            frames, counted_from = 0, now
 
-    srv.shutdown()
+    server.shutdown()
+    studio.save()
+    vision.join(timeout=4.0)
     pygame.quit()
 
 

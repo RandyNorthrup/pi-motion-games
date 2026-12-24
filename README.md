@@ -1,114 +1,87 @@
-# Pi 2 Motion Studio Pro
+# Motion Studio
 
-[![CI — Lint, Security & Test Suite](https://github.com/RandyNorthrup/pi-motion-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/RandyNorthrup/pi-motion-studio/actions/workflows/ci.yml)
-[![CodeQL Security Analysis](https://github.com/RandyNorthrup/pi-motion-studio/actions/workflows/codeql.yml/badge.svg)](https://github.com/RandyNorthrup/pi-motion-studio/actions/workflows/codeql.yml)
+[![CI](https://github.com/RandyNorthrup/pi-motion-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/RandyNorthrup/pi-motion-studio/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/RandyNorthrup/pi-motion-studio/actions/workflows/codeql.yml/badge.svg)](https://github.com/RandyNorthrup/pi-motion-studio/actions/workflows/codeql.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-cyan.svg)](LICENSE)
 
-A **GPU-accelerated (60 FPS @ 1280×720)** interactive projection, floor-play, and dual-webcam EyeToy studio built from the ground up for **Raspberry Pi 2 Model B** (and newer Pis).
+Interactive projections for floors and walls, on a Raspberry Pi. A webcam watches the picture, and everything in it reacts to the people in front of it: leaves scatter under their feet, ice cracks, planets roll, balloons pop. Phones control the studio over its own Wi-Fi, without an app.
 
-Features **38 studio-illustrated interactive experiences** across Sports, Arcade, Music & Air Drawing, Virtual World Travel, Cat & Dog Sensory Play, and Physics-Driven Zen Environments — controlled from any phone or tablet over a standalone **Wi-Fi Captive Portal + Scannable QR Codes** with **Role-Based Admin & Player Portals**.
+| | | |
+|---|---|---|
+| ![Planet Earth](docs/screenshots/planet_earth.jpg) | ![World Explorer](docs/screenshots/world_explorer.jpg) | ![Whack-a-Mole](docs/screenshots/whack_a_mole.jpg) |
+| ![Koi Pond](docs/screenshots/koi_pond.jpg) | ![Thin Ice](docs/screenshots/thin_ice.jpg) | ![Crab Beach](docs/screenshots/crab_beach.jpg) |
+| ![Cloud Sweep](docs/screenshots/cloud_sweep.jpg) | ![Picnic Patrol](docs/screenshots/picnic_patrol.jpg) | ![Rainbow Piano](docs/screenshots/rainbow_piano.jpg) |
 
----
+## What is in it
 
-## Live Raspberry Pi 2 GPU Showcase
+30 scenes, and a test picture for aiming the camera:
 
-All screenshots below were captured directly from a Raspberry Pi 2 Model B Rev 1.1 VideoCore IV GPU running at **1280×720 / 60 FPS** with **30 FPS Logitech C920 optical-flow tracking**:
+- **World:** Planet Earth (a globe to spin, with countries and postcards), World Explorer and Map Quest (a map of the world to discover and to be quizzed on), Cloud Sweep.
+- **Games:** Balloon Party, Sheep Roundup, Sweet Match, Lava Floor, Picnic Patrol, Whack-a-Mole, Fruit Slice, Soccer, Air Hockey, Bowling, Pinball, Robot Boxing. Games run in rounds with a countdown, a score and a result. Some are played by two teams or against the computer.
+- **Nature:** Leaf Scatter, Flower Garden, Crab Beach, Thin Ice, Frosty Window, Koi Pond, Coral Reef, Firefly Glade.
+- **Music:** Drum Stage, Rainbow Piano, Light Trails, Galaxy Dance.
+- **Pets:** Cat and Mouse, Puppy Park.
 
-| Realistic Wave-Equation Koi Pond | Neon Cyberpunk Arcade Pinball |
-| :---: | :---: |
-| ![Koi Pond](docs/screenshots/zen_koi.jpg) | ![Neon Pinball](docs/screenshots/neon_pinball.jpg) |
+The controls also offer a playlist that changes scenes by itself, opening hours, and a mirror view that shows the players in the picture.
 
-| Championship Reflex Boxing | Tropical Coral Reef Aquarium |
-| :---: | :---: |
-| ![Reflex Boxing](docs/screenshots/boxing.jpg) | ![Coral Reef](docs/screenshots/coral_reef.jpg) |
+## What you need
 
-| Virtual Stage Air Drums | World Stage (Paris) + On-Screen Wi-Fi QR |
-| :---: | :---: |
-| ![Virtual Drums](docs/screenshots/drum_kit.jpg) | ![World Paris & QR](docs/screenshots/world_paris_qr.jpg) |
+- A Raspberry Pi 3 Model B+, the model it is tuned and tested on, or a newer one, with Raspberry Pi OS Lite. With the camera tracking two simulated players, every scene averages 57 to 60 frames per second in 1280 × 720 there, most of them a steady 60. Give the board a heatsink or a small fan: without one it reaches its temperature limit and slows down for moments.
+- A USB webcam that sees the whole picture. A second one, facing the players, is optional and serves the mirror view.
+- A projector or a screen.
 
----
+## Installation
 
-## Highlights & Capabilities
+```bash
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends git \
+  python3-opencv python3-pygame python3-numpy python3-pil python3-qrcode \
+  v4l-utils hostapd dnsmasq iptables rfkill
+git clone https://github.com/RandyNorthrup/pi-motion-studio.git
+sudo pi-motion-studio/scripts/setup_pi_ap.sh
+```
 
-### 38 Interactive Experiences Across 6 Categories
-- **Sports (6):** Stadium Soccer, Neon Air Hockey, Glass Marbles Ring, 10-Pin Bowling, Reflex Boxing, Neon Arcade Pinball
-- **Arcade & Rhythm (6):** Synthwave Beat Slash (directional optical-flow slashing), Laser Heist Vault (body-dodge lasers), Fruit Slice Dojo, Bug Splat!, Whack-a-Mole Meadow, Camera & Optical-Flow Aim
-- **Music, Air Drawing & Sandboxes (6):** Virtual 7-Pad Stage Drum Kit, Crystal Piano Jam, Neon Air Drawing, Liquid Ink Fluid Marbling, Cosmic Gravity Galaxy & Black Hole, Alpine Blizzard & Frost-Wipe Aurora
-- **World Stage Teleport — EyeToy Camera (8):** Paris (Eiffel Twilight), Rome (Colosseum Sunset), Germany (Neuschwanstein Castle), Antarctica (Polar Aurora), Japan (Mount Fuji Sakura), Mexico (Fiesta Plaza), Brazil (Rio Carnival), Cartoon Pop-Art Hero (`POW!`/`ZAP!`/`BAM!`) — with 1-tap Empty-Room Virtual Green-Screen silhouette cutout!
-- **Pets — Cats & Dogs (7):** Cat Mouse & Laser, Cat Autumn Leaf Rustle & Crickets, Cat Fish Splash, Cat Fluttering Butterflies, Dog Backyard Tennis & Squirrel *(tuned for canine yellow/blue dichromatic vision)*, Dog Giant Bubble Pop, Dog Interactive Digging Hole & Buried Bones
-- **Soothing Zen & Aquariums (5):** Realistic 2D Wave-Equation Koi Pond, Tropical Boids-Flocking Coral Reef, 3D Normal-Mapped Zen Sand Garden, Bioluminescent Abyssal Ocean, Sakura & Aurora Twilight
+The script turns the Wi-Fi chip of the Pi into a hotspot and starts the studio with every boot. The wired network stays as it is. The script can be run again at any time and keeps the Wi-Fi password. `MS_WIFI_SSID` and `MS_WIFI_PASS` choose a name and a password.
 
-### Dual-Webcam Hardware Architecture
-- Permanently binds **two USB webcams** via `/dev/v4l/by-path/` hardware port IDs (never swaps on reboot):
-  - **Camera 1 (Projection-Facing):** Dedicated to **Wall / Screen** and **Floor Projection** modes with separate persisted 9-point RANSAC (`±px RMS`) or 4-corner manual homography calibrations.
-  - **Camera 2 (Player-Facing):** Automatically activated in **EyeToy Mirror** and **World Stage** modes so players and pets never need to re-aim cameras.
-- **Dense Farneback Optical Flow** (`64×36` @ ~4 ms on ARMv7) delivers real directional kick, punch, bowl, and blade-slash velocity vectors `(vx, vy)` at **26–30 FPS**.
-- Eliminates SDL2 KMSDRM VSync GIL starvation (`vsync=False` + `Clock.tick(60)`) and unlocks VideoCore IV hardware bilinear texture filtering (`SDL_RENDER_SCALE_QUALITY=1`).
+## First steps
 
-### Standalone Wi-Fi Hotspot, Captive Portal & Dual Portals
-- Broadcasts a dedicated **`MotionStudio`** Wi-Fi Access Point (`192.168.4.1`) via `hostapd` + `dnsmasq` (RFC 8910 DHCP Option 114 + DNS hijack + port `80 → 8080` NAT redirect) while leaving `eth0` untouched.
-- **On-Screen HDMI QR Overlay** displays both a scannable **Wi-Fi Auto-Connect QR** and **Direct Portal URL QR** right on the screen.
-- **Two Role-Based Portals:**
-  - **Player Arcade Portal:** 1-tap Guest access (or optional Admin-configured Player PIN) with visual artwork cards, pause/reset, sound & speed only — calibration and system controls remain locked (`403 Forbidden`).
-  - **Admin Studio Portal:** Mode-aware UI (Wall, Floor, and EyeToy Mirror each show *only* relevant controls), **5-Step Guided First-Time Setup & Calibration Wizard** with side-by-side live dual-camera previews, optical-flow sensitivity tuning, and security settings.
+1. At its first start the studio shows two codes to scan and the first admin password. Join the Wi-Fi **MotionStudio** with the first code.
+2. The controls open by themselves, as the login page of a hotel does. If they do not, scan the second code or open <http://192.168.4.1>.
+3. Sign in as admin. The card with the codes disappears. The controls, or <kbd>i</kbd> on a keyboard at the Pi, bring it back, without the password.
+4. Follow the setup: aim the camera so that all four edges of the picture are visible, then calibrate. Nine dots appear one after the other. Keep out of the picture until they are done.
 
----
+Calibrate again whenever the camera or the projector has moved. The studio notices that and says so.
 
-## System Architecture
+Guests can choose scenes, pause, and change volume and speed. A PIN for guests is optional. Everything else needs the admin password. To replace a lost one, delete `~/.motion_studio_auth.json` on the Pi and restart it with `sudo systemctl restart motion-studio`. The first start begins again, with the settings and calibration as they were.
+
+## How it works
 
 ```mermaid
 flowchart LR
-  subgraph Pi["Raspberry Pi 2 Model B (KMSDRM + VideoCore IV GPU)"]
-    Cam1["USB Cam 1\n(Wall / Floor)"] --> Vision["VisionEngine\n30 FPS + Farneback Optical Flow"]
-    Cam2["USB Cam 2\n(Player / EyeToy)"] --> Vision
-    Vision --> App["SDL2 Hardware Renderer\n1280x720 @ 60 FPS + Synth Audio"]
-    App --> HDMI["HDMI Output\n(Projector / Monitor)"]
-    Auth["AuthManager\nscrypt + HMAC + CSRF + Rate Limit"] --> Web["ThreadingHTTPServer :8080\nCaptive Portal + Dual-Portal API"]
-    Web <--> App
-    AP["hostapd + dnsmasq\nMotionStudio AP (192.168.4.1)"] --> NAT["iptables 80 -> 8080"]
-    NAT --> Web
+  Camera[USB camera] --> Vision
+  subgraph Pi[Raspberry Pi]
+    Vision["Vision process<br>finds people, 30 per second"] -- "interaction field" --> Show["Studio process<br>OpenGL ES 2, 60 frames per second"]
+    Show -- "small copy of every second frame" --> Vision
+    Web["Controls<br>port 8080"] <--> Show
   end
-  Phone["Phone / Tablet\n(Scan Wi-Fi QR)"] <--> AP
+  Show --> Projector
+  Phone <-- "Wi-Fi hotspot" --> Web
 ```
 
----
+The camera sees the players and the projected picture at the same time. [`engine/projection.py`](motion_studio/engine/projection.py) therefore predicts what the camera should see of the current scene. Whatever the prediction cannot explain is a person. Scenes receive the result as an *interaction field* ([`engine/field.py`](motion_studio/engine/field.py)) and ask it for hundreds of objects at once who touches them and in which direction they are pushed.
 
-## Quick Start on Raspberry Pi OS Lite (32-bit / 64-bit)
+## Development
 
-### 1. Install System Packages
+The studio also runs on a Windows or Linux workstation with OpenGL ES 2:
+
 ```bash
-sudo apt-get update
-sudo apt-get install -y --no-install-recommends \
-  python3-opencv python3-pygame python3-numpy python3-pil python3-qrcode \
-  v4l-utils hostapd dnsmasq iptables
+pip install -r requirements-dev.txt
+python -m motion_studio.app --demo 2      # two simulated players instead of a camera
+python -m pytest
 ```
 
-### 2. Clone & Configure Standalone Wi-Fi AP + Auto-Start
-```bash
-git clone https://github.com/RandyNorthrup/pi-motion-studio.git ~/pi-motion-studio
-cd ~/pi-motion-studio
-sudo bash scripts/setup_pi_ap.sh
-sudo cp scripts/motion-studio.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now motion-studio.service
-```
-
-### 3. Connect & Run the 5-Step Setup Wizard
-1. Scan the **Wi-Fi QR code** displayed on your HDMI monitor/projector to join **`MotionStudio`**.
-2. The Captive Portal opens automatically to the **Login Screen**.
-3. Sign in to **Admin Studio** using the auto-generated first-boot password displayed on the HDMI screen, follow the **5-Step Guided Setup & Calibration Wizard**, and enjoy!
-
-*(For desktop testing over an HDMI capture card on Windows, see [view_pi.ps1](view_pi.ps1).)*
-
----
-
-## Security & Quality Assurance
-
-See [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for full details. Every commit is validated by GitHub Actions:
-- **Ruff** linting (`E`, `F`, `W`, `S`, `B`, `UP`)
-- **Bandit** static security analysis + **CodeQL** scanning + **Dependabot**
-- **Pytest** automated headless test suite verifying `scrypt` auth, session tamper rejection, CSRF validation, brute-force rate limiting, captive portal redirects, RBAC isolation, QR encoding, and asset integrity.
+The controls are then at <http://localhost:8080>. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to add a scene. [view_pi.ps1](view_pi.ps1) shows the picture of a Pi on a Windows PC with an HDMI capture card.
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+The code is under the [MIT license](LICENSE). See [docs/ARTWORK.md](docs/ARTWORK.md) for images, maps, sound and the font, and [SECURITY.md](SECURITY.md) for how the controls are protected.

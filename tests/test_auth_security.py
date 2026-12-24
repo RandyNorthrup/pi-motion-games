@@ -53,3 +53,15 @@ def test_player_pin_enable_verify_and_clear(tmp_path):
 
     ok, _ = am.update_player_pin("")
     assert ok and am.player_pin_required is False
+
+
+def test_first_password_changes_until_somebody_has_used_it(tmp_path):
+    path = tmp_path / "auth.json"
+    lost = AuthManager(auth_path=path).first_boot_admin_password
+    am = AuthManager(auth_path=path)
+    assert am.first_boot_admin_password not in (None, lost), "nobody read the first one before the plug was pulled"
+    assert not am.authenticate_admin(lost, "127.0.0.1")[0]
+    password = am.first_boot_admin_password
+    assert am.authenticate_admin(password, "127.0.0.1")[0]
+    again = AuthManager(auth_path=path)
+    assert again.first_boot_admin_password is None and again.authenticate_admin(password, "127.0.0.1")[0]

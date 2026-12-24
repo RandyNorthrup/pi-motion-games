@@ -1,36 +1,44 @@
 #!/usr/bin/env bash
-# Setup standalone Wi-Fi Access Point (MotionStudio) + Captive Portal on Raspberry Pi.
-# Leaves eth0 untouched so wired management/development keeps working alongside wlan0 AP.
+# Set up the hotspot of the studio with its captive portal, and the service that starts the studio.
+# Safe to run again: it keeps the Wi-Fi password. The wired network stays as it is.
+# Usage: sudo scripts/setup_pi_ap.sh      (MS_WIFI_SSID, MS_WIFI_PASS and MS_USER are optional)
 set -euo pipefail
 
-SSID="${MS_WIFI_SSID:-MotionStudio}"
-# Generate a clean 10-char WPA2 passphrase if not provided (stored locally in /etc/motion_studio/wifi.json)
-if [[ -n "${MS_WIFI_PASS:-}" ]]; then
-  PASS="$MS_WIFI_PASS"
-else
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WIFI_JSON=/etc/motion_studio/wifi.json
+saved() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' "$WIFI_JSON" "$1" 2>/dev/null || true; }
+
+SSID="${MS_WIFI_SSID:-$(saved ssid)}"
+SSID="${SSID:-MotionStudio}"
+PASS="${MS_WIFI_PASS:-$(saved password)}"
+if [[ -z "$PASS" ]]; then
   PASS="$(python3 -c 'import secrets; a="ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; print("".join(secrets.choice(a) for _ in range(10)))')"
 fi
 AP_IP="192.168.4.1"
 AP_IF="wlan0"
 
-echo "[1/6] Configuring NetworkManager to leave ${AP_IF} unmanaged for hostapd..."
+echo "[1/7] Configuring NetworkManager to leave ${AP_IF} unmanaged for hostapd..."
 mkdir -p /etc/NetworkManager/conf.d
 cat >/etc/NetworkManager/conf.d/99-motion-studio-ap.conf <<EOF
 [keyfile]
 unmanaged-devices=interface-name:${AP_IF}
 EOF
 systemctl reload NetworkManager 2>/dev/null || true
+# If its own switch is off, NetworkManager blocks the Wi-Fi chip at every start.
+nmcli radio wifi on 2>/dev/null || true
 
-echo "[2/6] Configuring static IP ${AP_IP}/24 on ${AP_IF}..."
+echo "[2/7] Configuring static IP ${AP_IP}/24 on ${AP_IF}..."
 cat >/etc/systemd/system/motion-studio-ap-net.service <<EOF
 [Unit]
 Description=Configure static IP and port 80->8080 captive redirect on ${AP_IF}
 Before=hostapd.service dnsmasq.service
-After=sys-subsystem-net-devices-${AP_IF}.device
+After=systemd-rfkill.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+# The Wi-Fi chip may show up late, and Raspberry Pi OS keeps new ones switched off.
+ExecStart=/bin/sh -c 'for i in \$\$(seq 40); do [ -e /sys/class/net/${AP_IF} ] && break; sleep 0.5; done'
 ExecStart=/usr/sbin/rfkill unblock wifi
 ExecStart=/usr/sbin/ip link set ${AP_IF} up
 ExecStart=/usr/sbin/ip addr replace ${AP_IP}/24 dev ${AP_IF}
@@ -41,7 +49,7 @@ ExecStart=/bin/sh -c '/usr/sbin/iptables -t nat -C PREROUTING -i ${AP_IF} -p tcp
 WantedBy=multi-user.target
 EOF
 
-echo "[3/6] Writing hostapd config for SSID '${SSID}'..."
+echo "[3/7] Writing hostapd config for SSID '${SSID}'..."
 cat >/etc/hostapd/hostapd.conf <<EOF
 country_code=US
 interface=${AP_IF}
@@ -59,9 +67,21 @@ wpa_key_mgmt=WPA-PSK
 rsn_pairwise=CCMP
 EOF
 chmod 600 /etc/hostapd/hostapd.conf
+# hostapd ends without an error when Wi-Fi is blocked, so it has to be started again in any case.
+mkdir -p /etc/systemd/system/hostapd.service.d
+cat >/etc/systemd/system/hostapd.service.d/motion-studio.conf <<EOF
+[Unit]
+After=NetworkManager.service motion-studio-ap-net.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStartPre=-/usr/sbin/rfkill unblock wifi
+Restart=always
+RestartSec=3
+EOF
 sed -i 's|^#\?DAEMON_CONF=.*|DAEMON_CONF="/etc/hostapd/hostapd.conf"|' /etc/default/hostapd 2>/dev/null || true
 
-echo "[4/6] Writing dnsmasq DHCP + Captive Portal DNS hijack on ${AP_IF} ONLY..."
+echo "[4/7] Writing dnsmasq DHCP + Captive Portal DNS hijack on ${AP_IF} ONLY..."
 cat >/etc/dnsmasq.d/motion-studio-captive.conf <<EOF
 interface=${AP_IF}
 bind-interfaces
@@ -74,9 +94,9 @@ dhcp-option=114,http://${AP_IP}/
 address=/#/${AP_IP}
 EOF
 
-echo "[5/6] Saving Wi-Fi metadata for on-screen QR & Admin UI..."
+echo "[5/7] Saving Wi-Fi metadata for on-screen QR & Admin UI..."
 mkdir -p /etc/motion_studio
-cat >/etc/motion_studio/wifi.json <<EOF
+cat >"$WIFI_JSON" <<EOF
 {
   "ssid": "${SSID}",
   "password": "${PASS}",
@@ -85,18 +105,36 @@ cat >/etc/motion_studio/wifi.json <<EOF
   "ap_enabled": true
 }
 EOF
-chmod 644 /etc/motion_studio/wifi.json
+STUDIO_USER="${MS_USER:-${SUDO_USER:-$(id -un 1000)}}"
+chown "root:$(id -gn "$STUDIO_USER")" "$WIFI_JSON"
+chmod 640 "$WIFI_JSON"
 
-echo "[6/6] Enabling USB 1.2A current boost & starting AP services..."
-if [[ -f /boot/firmware/config.txt ]] && ! grep -q "^max_usb_current=1" /boot/firmware/config.txt; then
-  echo "max_usb_current=1" >> /boot/firmware/config.txt
+echo "[6/7] Firmware settings..."
+BOOT=/boot/firmware/config.txt
+firmware() {
+  if [[ -f "$BOOT" ]] && ! grep -q "^${1%%=*}=" "$BOOT"; then
+    [[ -f "$BOOT.before-motion-studio" ]] || cp "$BOOT" "$BOOT.before-motion-studio"
+    printf '[all]\n%s\n' "$1" >>"$BOOT"
+    echo "  added $1 (after the next restart)"
+  fi
+}
+firmware max_usb_current=1
+# The 3B+ slows down by 15 % at 60 degrees Celsius. The chip is allowed to reach 70 before that.
+if grep -qa "Raspberry Pi 3 Model [AB] Plus" /proc/device-tree/model; then
+  firmware temp_soft_limit=70
 fi
 
+echo "[7/7] Installing and starting the services..."
+# Run the studio from the folder of this script, or else from the home folder.
+FOLDER="$(dirname "$HERE")"
+[[ -f "$FOLDER/motion_studio/app.py" ]] || FOLDER="$(getent passwd "$STUDIO_USER" | cut -d: -f6)"
+sed "s|@USER@|${STUDIO_USER}|g; s|@FOLDER@|${FOLDER}|g" "$HERE/motion-studio.service" >/etc/systemd/system/motion-studio.service
 systemctl daemon-reload
 systemctl unmask hostapd 2>/dev/null || true
-systemctl enable motion-studio-ap-net hostapd dnsmasq
+systemctl enable motion-studio-ap-net hostapd dnsmasq motion-studio
 systemctl restart motion-studio-ap-net
 systemctl restart hostapd
 systemctl restart dnsmasq
+systemctl restart motion-studio
 
 echo "AP_READY SSID=${SSID} IP=${AP_IP}"

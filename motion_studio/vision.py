@@ -1,28 +1,25 @@
-"""High-precision Dual-Webcam Vision Engine for Pi 2 Motion Studio Pro.
+"""Finds people in the camera picture.
 
-Features:
-- Automatic stable USB webcam discovery via /dev/v4l/by-path (never swaps on reboot)
-- Dual-camera support: dedicated Screen/Projection camera (Wall & Floor modes)
-  + dedicated Player/EyeToy camera facing away from the screen (Mirror mode)
-- On-demand snapshot capture of secondary camera for the First-Time Setup Wizard
-- Independent 9-point (3x3) RANSAC sub-pixel homography + 4-corner manual calibration
-  persisted separately for Wall and Floor projection modes
-- Dense Farneback optical flow (64x36) delivering real (vx, vy) kick/punch/slice vectors
-- C920 low-light 30 FPS lock (disables UVC dynamic framerate halving post-open)
+One camera watches the wall or floor that shows the picture. An optional second
+camera faces the players for the mirror view. Contacts come from the projection
+model (engine/projection.py), which predicts how the camera sees the scene, and
+their movement from dense optical flow.
 """
 
 from dataclasses import dataclass
 import glob
-import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import threading
 import time
 
 import cv2
 import numpy as np
+
+from .engine.projection import H as MODEL_H, W as MODEL_W, ProjectionModel
 
 SCREEN_W, SCREEN_H = 1280, 720
 CAM_W, CAM_H = 320, 240
@@ -31,14 +28,7 @@ FLOW_W, FLOW_H = 64, 36    # ~4 ms Farneback optical flow on Pi 2
 SCALE_X = SCREEN_W / GRID_W
 SCALE_Y = SCREEN_H / GRID_H
 
-CONFIG_FILE = Path.home() / ".motion_studio_config.json"
-
-# 9-point 3x3 precision calibration target grid
-_XS = (160.0, SCREEN_W * 0.5, SCREEN_W - 160.0)
-_YS = (115.0, SCREEN_H * 0.5, SCREEN_H - 115.0)
-CALIB_SCREEN_PTS = np.array([[x, y] for y in _YS for x in _XS], dtype=np.float32)
-CALIB_GRID_PTS = CALIB_SCREEN_PTS / np.array([SCALE_X, SCALE_Y], dtype=np.float32)
-
+MAX_CONTACTS = 24          # a floor holds a whole group, not one pair of hands
 
 @dataclass
 class MotionBlob:
@@ -118,15 +108,50 @@ def _extract_usb_port(by_path_str: str) -> str:
 def _resolve_device_target(cam_id: str | int | None):
     if cam_id is None or cam_id == "":
         return 0
-    if isinstance(cam_id, int):
+    if isinstance(cam_id, int) and 0 <= cam_id <= 16:
         return cam_id
-    if os.path.exists(cam_id):
-        return os.path.realpath(cam_id)
+    # Strictly allowlist against OS-discovered V4L2 USB webcams (prevents path injection)
+    for cam in discover_cameras():
+        if cam_id == cam["id"] or cam_id == cam["dev"]:
+            return cam["dev"]
     return 0
 
 
-def _open_v4l_capture(cam_id: str | int | None):
-    cv2.setNumThreads(2)
+def apply_camera_tuning(dev_path: str, exposure_mode: str = "auto"):
+    """Lock C920 framerate & disable autofocus hunting via separate V4L2 calls (eliminates ghosts!)."""
+    # Strictly sanitize V4L2 device node to /dev/video<N> from parsed integer index
+    m = re.fullmatch(r"/dev/video(\d{1,2})", str(dev_path))
+    if not m:
+        return
+    safe_dev = f"/dev/video{int(m.group(1))}"
+    # NOTE: Logitech C920 UVC driver requires focus_automatic_continuous=0 in its own call
+    # BEFORE setting focus_absolute=0, otherwise UVC silently rejects the compound ioctl!
+    cmds = [
+        ["v4l2-ctl", "-d", safe_dev, "-c", "exposure_dynamic_framerate=0"],
+        ["v4l2-ctl", "-d", safe_dev, "-c", "focus_automatic_continuous=0"],
+        ["v4l2-ctl", "-d", safe_dev, "-c", "focus_absolute=0"],
+    ]
+    if exposure_mode == "monitor":
+        # Anti-glare manual exposure for cameras aimed at bright LCD monitors / projectors (locked 30 FPS)
+        cmds.extend([
+            ["v4l2-ctl", "-d", safe_dev, "-c", "auto_exposure=1"],
+            ["v4l2-ctl", "-d", safe_dev, "-c", "exposure_time_absolute=140"],
+            ["v4l2-ctl", "-d", safe_dev, "-c", "gain=35"],
+        ])
+    else:
+        cmds.extend([
+            ["v4l2-ctl", "-d", safe_dev, "-c", "auto_exposure=3"],
+            ["v4l2-ctl", "-d", safe_dev, "-c", "exposure_dynamic_framerate=0"],
+        ])
+    for c in cmds:
+        try:
+            subprocess.run(c, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.5, check=False)
+        except Exception:
+            pass
+
+
+def _open_v4l_capture(cam_id: str | int | None, exposure_mode: str = "auto"):
+    cv2.setNumThreads(1)
     target = _resolve_device_target(cam_id)
     cap = cv2.VideoCapture(target, cv2.CAP_V4L2)
     if not cap.isOpened():
@@ -138,70 +163,11 @@ def _open_v4l_capture(cam_id: str | int | None):
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAM_H)
     cap.set(cv2.CAP_PROP_FPS, 30)
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-    # Grab 1 warmup frame then disable C920 low-light framerate halving
+    # Grab 1 warmup frame then lock 30 FPS + fixed focus (must run post-open on C920)
     cap.read()
     dev_path = target if isinstance(target, str) else f"/dev/video{target}"
-    try:
-        subprocess.run(
-            ["v4l2-ctl", "-d", dev_path, "-c", "exposure_dynamic_framerate=0"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=1.5,
-            check=False,
-        )
-    except Exception:
-        pass
+    apply_camera_tuning(dev_path, exposure_mode)
     return cap
-
-
-def load_studio_config() -> dict:
-    """Load saved camera assignments, per-mode calibrations, and wizard state."""
-    default = {
-        "setup_complete": False,
-        "view_mode": "wall",
-        "screen_cam_id": "",
-        "player_cam_id": "",
-        "floor_rotate_180": False,
-        "calibrations": {},  # keyed by "wall" | "floor"
-    }
-    if CONFIG_FILE.exists():
-        try:
-            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                default.update(data)
-        except Exception:
-            pass
-    # Migrate legacy calibration file if present
-    legacy = Path.home() / "motion_studio_calibration.json"
-    if "wall" not in default["calibrations"] and legacy.exists():
-        try:
-            leg = json.loads(legacy.read_text(encoding="utf-8"))
-            if "H" in leg and "cam_quad" in leg:
-                default["calibrations"]["wall"] = leg
-        except Exception:
-            pass
-    return default
-
-
-def save_studio_config(cfg: dict):
-    try:
-        CONFIG_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-    except OSError:
-        pass
-
-
-def parse_mode_calibration(cfg: dict, mode: str):
-    """Return (H, cam_quad, status_str) for 'wall' or 'floor' mode."""
-    rec = cfg.get("calibrations", {}).get(mode)
-    if rec:
-        try:
-            H = np.array(rec["H"], dtype=np.float32)
-            quad = np.array(rec["cam_quad"], dtype=np.float32)
-            if H.shape == (3, 3) and quad.shape == (4, 2):
-                return H, quad, rec.get("status", f"Calibrated ({mode})")
-        except Exception:
-            pass
-    return None, None, "Not calibrated (using full frame)"
 
 
 class VisionEngine(threading.Thread):
@@ -210,12 +176,23 @@ class VisionEngine(threading.Thread):
         self.state = state
         self.cap = None
         self.active_cam_id = None
+        self.active_exposure_mode = "auto"
         self.prev_gray = None
+        self.bg_model = None  # Adaptive EMA background eliminates trailing ghost blobs!
         self.prev_flow_gray = None
         self.prev_blobs = []
+        self.pending_blobs = []  # 2-frame confirmation kills 1-frame jitter & flicker spikes!
+        self.dyn_decay = np.zeros((GRID_H, GRID_W), dtype=np.uint8)
+        self.tracking_context = None
+        self.warp_key = None
+        self.warp_maps = None
+        self.scene_settle_until = 0.0
         self.last_jpeg_ts = 0.0
-        self.kernel_open = np.ones((3, 3), np.uint8)
+        self.kernel_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        self.kernel_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
         self._cam_io_lock = threading.Lock()
+        self.model = ProjectionModel()
+        self.model_context = None
 
     def _desired_cam_id(self, view_mode: str, screen_cam_id: str, player_cam_id: str) -> str:
         if view_mode == "mirror" and player_cam_id:
@@ -225,7 +202,9 @@ class VisionEngine(threading.Thread):
     def capture_camera_jpeg(self, cam_id: str) -> bytes:
         """Capture a live 320x240 JPEG preview from any connected camera (used by Setup Wizard)."""
         with self.state.lock:
-            if cam_id == self.active_cam_id and self.state.latest_cam_bgr is not None:
+            if cam_id == self.active_cam_id:
+                if self.state.latest_cam_bgr is None or time.monotonic() - self.state.latest_cam_ts > 0.4:
+                    return b""
                 frame = self.state.latest_cam_bgr.copy()
                 ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 78])
                 return buf.tobytes() if ok else b""
@@ -248,6 +227,153 @@ class VisionEngine(threading.Thread):
             ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 78])
             return buf.tobytes() if ok else b""
 
+    def _warp(self, frame, transform, rotate, width=GRID_W, height=GRID_H):
+        """Cache inverse perspective coordinates for the fixed camera and calibration."""
+        key = (transform.tobytes(), rotate, width, height)
+        if key != self.warp_key:
+            yy, xx = np.mgrid[:height, :width]
+            grid = np.dstack((xx, yy)).astype(np.float32) * (GRID_W / width)
+            coords = cv2.perspectiveTransform(grid, np.linalg.inv(transform))
+            if rotate:
+                coords = cv2.flip(coords, -1)
+            self.warp_maps = cv2.convertMaps(coords, None, cv2.CV_16SC2)
+            self.warp_key = key
+        return cv2.remap(frame, *self.warp_maps, cv2.INTER_LINEAR)
+
+    def _motion_mask(self, image, threshold, projection, monitor, dt, graphics=None):
+        """Prefer present occlusion over trailing edges. Hold a stationary hand briefly."""
+        bg = cv2.convertScaleAbs(self.bg_model)
+        # A backlit display can only be occluded toward black. A projected
+        # object or a player on a mirror camera can also be lighter.
+        if monitor:
+            dark = cv2.subtract(bg, image)
+            held = cv2.compare(dark, max(12, int(threshold * 0.85)), cv2.CMP_GT)
+            # On a dark set, retain bright objects which are still moving.
+            rising = cv2.compare(cv2.subtract(image, self.prev_gray), threshold, cv2.CMP_GT)
+            bright = cv2.compare(cv2.subtract(image, bg), threshold, cv2.CMP_GT)
+            # Lifting a held hand restores a bright screen. That transition
+            # must not count as a second, bright object at the same point.
+            returning = cv2.compare(cv2.subtract(bg, self.prev_gray), threshold // 2, cv2.CMP_GT)
+            rising[returning != 0] = 0
+            mask = cv2.bitwise_or(held, cv2.bitwise_and(rising, bright))
+        else:
+            delta = cv2.absdiff(bg, image)
+            moved = cv2.absdiff(self.prev_gray, image)
+            fg = cv2.compare(delta, threshold, cv2.CMP_GT)
+            active = cv2.compare(moved, max(6, int(threshold * 0.53)), cv2.CMP_GT)
+            held = cv2.compare(delta, int(threshold * 1.55), cv2.CMP_GT)
+            mask = cv2.bitwise_or(held, cv2.bitwise_and(fg, active))
+
+        if projection:
+            mask[:round(72 * image.shape[0] / SCREEN_H)] = 0
+        pixels = cv2.countNonZero(mask)
+        if pixels > mask.size * 0.34:
+            # A cut, flash or large exposure step must not launch a gesture.
+            self.bg_model = image.astype(np.float32)
+            mask.fill(0)
+        else:
+            # Learn exposed pixels quickly but integrate a held hand slowly.
+            if pixels < 6:
+                cv2.accumulateWeighted(image, self.bg_model, min(0.65, dt * 7))
+                self.prev_gray = image
+                return mask
+            if graphics is not None:
+                # Learn the newly revealed background before a sprite's
+                # exclusion window expires. Otherwise it becomes a ghost.
+                cv2.accumulateWeighted(image, self.bg_model, 0.55, mask=graphics)
+            cv2.accumulateWeighted(image, self.bg_model, min(0.1, dt * 0.7))
+            cv2.accumulateWeighted(image, self.bg_model, min(0.65, dt * 7), mask=cv2.bitwise_not(mask))
+            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, self.kernel_open)
+            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, self.kernel_close)
+        self.prev_gray = image
+        return mask
+
+    def _candidates(self, mask, graphics, min_area):
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        candidates = []
+        # Only the pixels in THIS contour count. Bounding rectangles can
+        # contain another hand, or include a large hollow region.
+        outside = cv2.compare(graphics, 0, cv2.CMP_EQ) if graphics is not None and contours else None
+        for cnt in contours:
+            area = cv2.contourArea(cnt)
+            if area < min_area:
+                continue
+            if outside is not None:
+                x, y, w, h = cv2.boundingRect(cnt)
+                region = outside[y:y+h, x:x+w]
+                if cv2.countNonZero(region) < max(10, min_area // 3):
+                    continue
+                shape = np.zeros((h, w), np.uint8)
+                cv2.drawContours(shape, [cnt], 0, 255, -1, offset=(-x, -y))
+                cv2.bitwise_and(shape, region, dst=shape)
+                if cv2.countNonZero(shape) < max(10, min_area // 3, area * 0.10):
+                    continue
+            candidates.append((cnt, area))
+        candidates.sort(key=lambda item: item[1], reverse=True)
+        return candidates[:MAX_CONTACTS]
+
+    def _confirm(self, candidates, dt, smooth_pct, min_area, bright):
+        """Assign each previous position at most once, including pending contacts."""
+        available = list(self.prev_blobs)
+        pending = list(self.pending_blobs)
+        self.pending_blobs = []
+        confirmed = []
+        for b in candidates:
+            # Suppress the much smaller crescent left as an occluder departs.
+            if not bright and any(
+                b.area < c.area * 0.48 and math.hypot(b.x - c.x, b.y - c.y) < c.r + b.r + 26
+                for c in confirmed
+            ):
+                continue
+            old = None
+            distance = min(195.0, 52.0 + 2200 * dt)
+            for pool in (available, pending):
+                for pb in pool:
+                    d = math.hypot(b.x - pb.x, b.y - pb.y)
+                    if d < distance:
+                        old = pb
+                        distance = d
+                if old is not None:
+                    pool.remove(old)
+                    break
+            if old is None:
+                if not bright and b.area < max(min_area * 3.2, 160):
+                    self.pending_blobs.append(b)
+                    continue
+                # No position history yet, so no reliable strike velocity.
+                b.vx = b.vy = 0.0
+            else:
+                dx, dy = b.x - old.x, b.y - old.y
+                if distance < 3:
+                    b.x, b.y = old.x, old.y
+                    b.vx = b.vy = 0.0
+                else:
+                    a = 1.0 - smooth_pct / 100 * max(0, 1 - distance / 65)
+                    b.x, b.y = old.x + dx * a, old.y + dy * a
+                    mix = 1.0 if bright else 0.68
+                    b.vx = (1 - mix) * b.vx + mix * dx * a / dt
+                    b.vy = (1 - mix) * b.vy + mix * dy * a / dt
+                b.r = 0.6 * old.r + 0.4 * b.r
+            b.speed = math.hypot(b.vx, b.vy)
+            if b.speed > 2200:
+                b.vx *= 2200 / b.speed
+                b.vy *= 2200 / b.speed
+                b.speed = 2200
+            confirmed.append(b)
+        self.prev_blobs = confirmed
+        return confirmed
+
+    def _clear_input(self):
+        with self.state.lock:
+            self.state.latest_blobs = []
+            self.state.latest_flow = None
+            self.state.latest_mirror_rgb = None
+            self.state.latest_cam_bgr = None
+            self.state.latest_cam_ts = 0.0
+            self.state.preview_ts = 0.0
+            self.state.debug_jpeg = b""
+            self.state.cam_fps = 0.0
+
     def run(self):
         fps_cnt = 0
         fps_t0 = time.monotonic()
@@ -258,6 +384,7 @@ class VisionEngine(threading.Thread):
                 view_mode = self.state.view_mode
                 screen_cam_id = self.state.screen_cam_id
                 player_cam_id = self.state.player_cam_id
+                exp_mode = getattr(self.state, "cam_exposure", "auto") if view_mode == "wall" else "auto"
 
             want_cam = self._desired_cam_id(view_mode, screen_cam_id, player_cam_id)
             if want_cam != self.active_cam_id or self.cap is None or not self.cap.isOpened():
@@ -265,9 +392,13 @@ class VisionEngine(threading.Thread):
                     if self.cap is not None:
                         self.cap.release()
                         self.cap = None
+                    self._clear_input()
                     self.active_cam_id = want_cam
-                    self.cap = _open_v4l_capture(want_cam)
+                    self.active_exposure_mode = exp_mode
+                    self.cap = _open_v4l_capture(want_cam, exp_mode)
+                    self.tracking_context = None
                     self.prev_gray = None
+                    self.bg_model = None
                     self.prev_flow_gray = None
                     self.prev_blobs = []
                     with self.state.lock:
@@ -275,10 +406,20 @@ class VisionEngine(threading.Thread):
                 if self.cap is None or not self.cap.isOpened():
                     time.sleep(0.5)
                     continue
+            elif exp_mode != self.active_exposure_mode:
+                self.active_exposure_mode = exp_mode
+                target = _resolve_device_target(self.active_cam_id)
+                dev_path = target if isinstance(target, str) else f"/dev/video{target}"
+                apply_camera_tuning(dev_path, exp_mode)
+                self.bg_model = None
+                self.prev_gray = None
 
             ok, frame = self.cap.read()
             if not ok or frame is None:
-                time.sleep(0.015)
+                self.cap.release()
+                self.tracking_context = None
+                self._clear_input()
+                time.sleep(0.25)
                 continue
 
             if frame.shape[1] != CAM_W or frame.shape[0] != CAM_H:
@@ -297,8 +438,10 @@ class VisionEngine(threading.Thread):
 
             with self.state.lock:
                 self.state.latest_cam_bgr = frame
+                self.state.latest_cam_ts = now
                 calibrating = self.state.calibrating
                 view_mode = self.state.view_mode
+                scene_id = self.state.scene_id
                 track_mode = self.state.track_mode
                 threshold = self.state.threshold
                 bright_thresh = self.state.bright_threshold
@@ -308,47 +451,77 @@ class VisionEngine(threading.Thread):
                 floor_rot = self.state.floor_rotate_180
                 H = self.state.homography
                 cam_quad = self.state.cam_quad
-                web_active = (now - self.state.last_web_activity) < 6.0
+                web_active = now - getattr(self.state, "last_preview_request", 0) < 2.0
 
             if calibrating:
+                self.tracking_context = None
                 self.prev_gray = None
+                self.bg_model = None
                 self.prev_flow_gray = None
+                self.dyn_decay.fill(0)
                 continue
 
-            # Map into aligned 240x135 tracking grid per active mode
-            if view_mode in ("wall", "floor") and H is not None:
-                grid_bgr = cv2.warpPerspective(
-                    frame, H, (GRID_W, GRID_H), flags=cv2.INTER_LINEAR
-                )
-                if view_mode == "floor" and floor_rot:
-                    grid_bgr = cv2.rotate(grid_bgr, cv2.ROTATE_180)
+            projection = view_mode in ("wall", "floor")
+            context = (scene_id, view_mode, want_cam, exp_mode, track_mode, flip_h, floor_rot, id(H))
+            if context != self.tracking_context:
+                self.tracking_context = context
+                self.prev_gray = self.bg_model = self.prev_flow_gray = None
+                self.prev_blobs = []
+                self.pending_blobs = []
+                self.dyn_decay.fill(0)
+                self.scene_settle_until = now + 0.68
+
+            # Keep saved homographies and area controls in the original grid
+            # units. Only the live detector runs on a smaller grid on the Pi.
+            reduced = projection and H is not None
+            gw, gh = (MODEL_W, MODEL_H) if reduced else (GRID_W, GRID_H)
+            scale = SCREEN_W / gw
+            area_scale = (GRID_W / gw) ** 2
+            recent_gfx_mask = None
+            # With a calibrated surface the scene itself predicts the camera
+            # image. Hiding moving graphics is only needed without that.
+            feed = getattr(self.state, "take_scenes", None)
+            modeled = reduced and feed is not None and track_mode == "motion"
+            if feed is not None:
+                for stamp, luma in feed():
+                    self.model.add_scene(stamp, luma)
+            model_context = (want_cam, exp_mode, floor_rot, id(H))
+            if modeled and model_context != self.model_context:
+                self.model_context = model_context
+                self.model.reset()
+            dyn_mask = self.model.moving() if projection and not modeled and self.model.scenes else None
+            if dyn_mask is not None and track_mode == "motion":
+                dyn_mask = cv2.resize(dyn_mask, (GRID_W, GRID_H), interpolation=cv2.INTER_NEAREST)
+                # Use elapsed time so dropouts do not extend blind spots.
+                cv2.subtract(self.dyn_decay, max(1, int(255 * dt_cam / 0.30)), dst=self.dyn_decay)
+                cv2.max(self.dyn_decay, cv2.compare(dyn_mask, 0, cv2.CMP_GT), dst=self.dyn_decay)
+                recent_gfx_mask = cv2.resize(self.dyn_decay, (gw, gh), interpolation=cv2.INTER_NEAREST) if reduced else self.dyn_decay
+
+            if projection and H is not None:
+                grid_bgr = self._warp(frame, H, view_mode == "floor" and floor_rot, gw, gh)
             else:
-                src = frame
+                grid_bgr = cv2.resize(frame, (GRID_W, GRID_H))
                 if view_mode == "mirror" and flip_h:
-                    src = cv2.flip(frame, 1)
+                    grid_bgr = cv2.flip(grid_bgr, 1)
                 elif view_mode == "floor" and floor_rot:
-                    src = cv2.rotate(frame, cv2.ROTATE_180)
-                grid_bgr = cv2.resize(src, (GRID_W, GRID_H), interpolation=cv2.INTER_LINEAR)
+                    grid_bgr = cv2.flip(grid_bgr, -1)
 
             gray = cv2.cvtColor(grid_bgr, cv2.COLOR_BGR2GRAY)
-            gray_blur = cv2.blur(gray, (5, 5))
-
+            gray_blur = cv2.blur(gray, (3, 3))
             if track_mode == "bright":
-                _, mask = cv2.threshold(gray_blur, bright_thresh, 255, cv2.THRESH_BINARY)
-                mask = cv2.dilate(mask, None, iterations=1)
+                mask = cv2.dilate(cv2.compare(gray_blur, bright_thresh, cv2.CMP_GT), None)
+            elif modeled:
+                mask = self.model.update(now, gray_blur, dt_cam, threshold)
+            elif self.prev_gray is None or self.bg_model is None or now < self.scene_settle_until:
+                self.prev_gray = gray_blur
+                self.bg_model = gray_blur.astype(np.float32)
+                mask = np.zeros_like(gray)
             else:
-                if self.prev_gray is None or self.prev_gray.shape != gray_blur.shape:
-                    self.prev_gray = gray_blur
-                    mask = np.zeros((GRID_H, GRID_W), dtype=np.uint8)
-                else:
-                    diff = cv2.absdiff(self.prev_gray, gray_blur)
-                    self.prev_gray = gray_blur
-                    _, mask = cv2.threshold(diff, threshold, 255, cv2.THRESH_BINARY)
-                    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, self.kernel_open)
-                    mask = cv2.dilate(mask, None, iterations=2)
+                mask = self._motion_mask(gray_blur, threshold, projection, exp_mode == "monitor", dt_cam, recent_gfx_mask)
+            valid_contours = self._candidates(mask, recent_gfx_mask, min_area / area_scale)
 
             flow_gray = cv2.resize(gray, (FLOW_W, FLOW_H), interpolation=cv2.INTER_AREA)
-            has_motion = bool(np.any(mask))
+            has_motion = bool(valid_contours)
             if has_motion and self.prev_flow_gray is not None:
                 flow = cv2.calcOpticalFlowFarneback(
                     self.prev_flow_gray, flow_gray, None,
@@ -361,12 +534,8 @@ class VisionEngine(threading.Thread):
                 flow_px_s = np.zeros((FLOW_H, FLOW_W, 2), dtype=np.float32)
             self.prev_flow_gray = flow_gray
 
-            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-            blobs = []
-            for cnt in contours:
-                area = cv2.contourArea(cnt)
-                if area < min_area:
-                    continue
+            raw_blobs = []
+            for cnt, area in valid_contours:
                 M = cv2.moments(cnt)
                 if M["m00"] > 0:
                     gx = M["m10"] / M["m00"]
@@ -375,77 +544,37 @@ class VisionEngine(threading.Thread):
                     x, y, w, h = cv2.boundingRect(cnt)
                     gx, gy = x + w * 0.5, y + h * 0.5
 
-                sx = gx * SCALE_X
-                sy = gy * SCALE_Y
+                sx = gx * scale
+                sy = gy * scale
+                area *= area_scale
                 rad = max(22.0, math.sqrt(area / math.pi) * SCALE_X * 1.05)
 
-                fx = max(0, min(FLOW_W - 1, int(gx * FLOW_W / GRID_W)))
-                fy = max(0, min(FLOW_H - 1, int(gy * FLOW_H / GRID_H)))
+                fx = max(0, min(FLOW_W - 1, int(gx * FLOW_W / gw)))
+                fy = max(0, min(FLOW_H - 1, int(gy * FLOW_H / gh)))
                 f_rad = max(2, int(rad / SCREEN_W * FLOW_W * 0.7))
                 y0, y1 = max(0, fy - f_rad), min(FLOW_H, fy + f_rad + 1)
                 x0, x1 = max(0, fx - f_rad), min(FLOW_W, fx + f_rad + 1)
                 patch = flow_px_s[y0:y1, x0:x1]
-                if patch.size > 0:
-                    mags = np.hypot(patch[:, :, 0], patch[:, :, 1])
-                    strong = mags > np.percentile(mags, 65)
-                    if np.any(strong):
-                        vx = float(np.mean(patch[:, :, 0][strong]))
-                        vy = float(np.mean(patch[:, :, 1][strong]))
-                    else:
-                        vx = float(np.mean(patch[:, :, 0]))
-                        vy = float(np.mean(patch[:, :, 1]))
-                else:
-                    vx = vy = 0.0
+                vx, vy = cv2.mean(patch)[:2]
+                raw_blobs.append(MotionBlob(sx, sy, rad, float(area), vx, vy, 0.0))
 
-                if self.prev_blobs:
-                    best_p = None
-                    best_d2 = 220.0 * 220.0
-                    for pb in self.prev_blobs:
-                        d2 = (sx - pb.x) ** 2 + (sy - pb.y) ** 2
-                        if d2 < best_d2:
-                            best_d2 = d2
-                            best_p = pb
-                    if best_p is not None:
-                        dvx = (sx - best_p.x) / dt_cam
-                        dvy = (sy - best_p.y) / dt_cam
-                        if track_mode == "bright":
-                            vx, vy = dvx, dvy
-                        else:
-                            vx = vx * 0.65 + dvx * 0.35
-                            vy = vy * 0.65 + dvy * 0.35
-
-                spd = math.hypot(vx, vy)
-                if spd > 2200.0:
-                    s = 2200.0 / spd
-                    vx *= s
-                    vy *= s
-                    spd = 2200.0
-
-                blobs.append(MotionBlob(sx, sy, rad, float(area), vx, vy, spd))
-
-            blobs.sort(key=lambda b: b.area, reverse=True)
-            blobs = blobs[:10]
-
-            if smooth_pct > 0 and blobs and self.prev_blobs:
-                alpha = max(0.22, 1.0 - smooth_pct / 100.0)
-                smoothed = []
+            blobs = self._confirm(raw_blobs, dt_cam, smooth_pct, min_area, track_mode == "bright")
+            if not blobs:
+                flow_px_s.fill(0)
+            elif projection:
+                # Keep unrelated animation elsewhere in the frame out of the flow field.
+                support = np.zeros((FLOW_H, FLOW_W), np.uint8)
                 for b in blobs:
-                    best_p = None
-                    best_d2 = 160.0 * 160.0
-                    for pb in self.prev_blobs:
-                        d2 = (b.x - pb.x) ** 2 + (b.y - pb.y) ** 2
-                        if d2 < best_d2:
-                            best_d2 = d2
-                            best_p = pb
-                    if best_p is not None:
-                        b.x = best_p.x + (b.x - best_p.x) * alpha
-                        b.y = best_p.y + (b.y - best_p.y) * alpha
-                        b.r = best_p.r + (b.r - best_p.r) * alpha
-                    smoothed.append(b)
-                blobs = smoothed
-            self.prev_blobs = blobs
+                    center = (round(b.x * FLOW_W / SCREEN_W), round(b.y * FLOW_H / SCREEN_H))
+                    cv2.circle(support, center, int(b.r * FLOW_W / SCREEN_W) + 3, 255, -1)
+                flow_px_s[support == 0] = 0
 
-            mirror_rgb = cv2.cvtColor(grid_bgr, cv2.COLOR_BGR2RGB)
+            # Only the mirror view composites live camera pixels.
+            mirror_rgb = (
+                cv2.cvtColor(grid_bgr, cv2.COLOR_BGR2RGB)
+                if view_mode == "mirror"
+                else None
+            )
 
             jpeg_bytes = None
             if web_active and (now - self.last_jpeg_ts >= 0.13):
@@ -486,163 +615,15 @@ class VisionEngine(threading.Thread):
 
             with self.state.lock:
                 self.state.latest_mirror_rgb = mirror_rgb
-                self.state.latest_mask = mask
+                self.state.latest_mask = cv2.resize(mask, (GRID_W, GRID_H), interpolation=cv2.INTER_NEAREST) if reduced else mask
                 self.state.latest_flow = flow_px_s
                 self.state.latest_blobs = blobs
+                self.state.last_tracking_ts = now
+                self.state.tracked_scene = scene_id
+                self.state.aligned = not modeled or self.model.aligned
                 if jpeg_bytes is not None:
                     self.state.debug_jpeg = jpeg_bytes
+                    self.state.preview_ts = now
 
         if self.cap:
             self.cap.release()
-
-
-def sample_flow_at(flow_px_s: np.ndarray, sx: float, sy: float, radius_px=60.0):
-    """Sample average optical flow (vx, vy) in screen px/s around screen coordinate (sx, sy)."""
-    if flow_px_s is None:
-        return 0.0, 0.0
-    fx = max(0, min(FLOW_W - 1, int(sx * FLOW_W / SCREEN_W)))
-    fy = max(0, min(FLOW_H - 1, int(sy * FLOW_H / SCREEN_H)))
-    fr = max(1, int(radius_px * FLOW_W / SCREEN_W))
-    patch = flow_px_s[
-        max(0, fy - fr):min(FLOW_H, fy + fr + 1),
-        max(0, fx - fr):min(FLOW_W, fx + fr + 1),
-    ]
-    if patch.size == 0:
-        return 0.0, 0.0
-    return float(np.mean(patch[:, :, 0])), float(np.mean(patch[:, :, 1]))
-
-
-def save_mode_calibration(state, mode: str, H: np.ndarray, cam_quad: np.ndarray, status: str):
-    if mode not in ("wall", "floor"):
-        mode = "wall"
-    cfg = load_studio_config()
-    cfg.setdefault("calibrations", {})[mode] = {
-        "H": H.tolist(),
-        "cam_quad": cam_quad.tolist(),
-        "status": status,
-    }
-    cfg["setup_complete"] = True
-    save_studio_config(cfg)
-    with state.lock:
-        state.calibrations[mode] = (H, cam_quad, status)
-        state.setup_complete = True
-        if state.view_mode == mode:
-            state.homography = H
-            state.cam_quad = cam_quad
-            state.calib_status = status
-
-
-def clear_mode_calibration(state, mode: str):
-    if mode not in ("wall", "floor"):
-        mode = "wall"
-    cfg = load_studio_config()
-    cfg.get("calibrations", {}).pop(mode, None)
-    save_studio_config(cfg)
-    with state.lock:
-        state.calibrations.pop(mode, None)
-        if state.view_mode == mode:
-            state.homography = None
-            state.cam_quad = None
-            state.calib_status = "Not calibrated (using full frame)"
-
-
-def apply_manual_quad(state, pts_4x2):
-    cam_pts = np.array(pts_4x2, dtype=np.float32)
-    dst_pts = np.array([[0, 0], [GRID_W, 0], [GRID_W, GRID_H], [0, GRID_H]], dtype=np.float32)
-    H = cv2.getPerspectiveTransform(cam_pts, dst_pts).astype(np.float32)
-    with state.lock:
-        mode = state.view_mode if state.view_mode in ("wall", "floor") else "wall"
-        state.view_mode = mode
-        status = f"Calibrated ({mode} manual 4-corner)"
-        state.set_toast("4-CORNER CALIBRATION APPLIED", (52, 211, 153), 2.5)
-    save_mode_calibration(state, mode, H, cam_pts, status)
-
-
-def run_9pt_calibration(gfx, state):
-    """Run high-precision 9-point (3x3) RANSAC sub-pixel auto-calibration on GPU."""
-    with state.lock:
-        mode = state.view_mode if state.view_mode in ("wall", "floor") else "wall"
-        state.view_mode = mode
-        state.calibrating = True
-        state.calib_status = f"9-point precision calibrating ({mode})..."
-
-    # Give VisionEngine a moment if it had to switch back from mirror camera to projection camera
-    time.sleep(0.35)
-
-    def capture_avg_gray(settle_s=0.38, n_frames=3):
-        t_end = time.monotonic() + settle_s
-        while time.monotonic() < t_end:
-            gfx.pump_events(state)
-            time.sleep(0.02)
-        acc = None
-        got = 0
-        for _ in range(n_frames):
-            with state.lock:
-                fr = None if state.latest_cam_bgr is None else state.latest_cam_bgr.copy()
-            if fr is not None:
-                g = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY).astype(np.float32)
-                acc = g if acc is None else (acc + g)
-                got += 1
-            time.sleep(0.035)
-        if got == 0:
-            return None
-        return cv2.GaussianBlur((acc / got).astype(np.uint8), (7, 7), 0)
-
-    gfx.draw_calibration_frame(None, f"9-POINT PRECISION CALIBRATION ({mode.upper()}): Keep clear...")
-    dark = capture_avg_gray(0.55, 3)
-    if dark is None:
-        with state.lock:
-            state.calibrating = False
-            state.calib_status = "Calibration failed: no camera frame"
-        return
-
-    src_cam = []
-    dst_grid = []
-    for idx, ((sx, sy), (gx, gy)) in enumerate(zip(CALIB_SCREEN_PTS, CALIB_GRID_PTS, strict=True)):
-        gfx.draw_calibration_frame((int(sx), int(sy)), f"Precision Target {idx + 1} / 9")
-        lit = capture_avg_gray(0.36, 3)
-        if lit is None:
-            continue
-        diff = cv2.subtract(lit, dark)
-        _, max_val, _, max_loc = cv2.minMaxLoc(diff)
-        if max_val < 18:
-            continue
-        px, py = max_loc
-        x0, x1 = max(0, px - 22), min(CAM_W, px + 23)
-        y0, y1 = max(0, py - 22), min(CAM_H, py + 23)
-        roi = diff[y0:y1, x0:x1].astype(np.float32)
-        w = np.maximum(0.0, roi - max(12.0, float(max_val) * 0.55))
-        w_sum = float(w.sum())
-        if w_sum > 0:
-            yy, xx = np.mgrid[y0:y1, x0:x1]
-            cx = float((xx * w).sum() / w_sum)
-            cy = float((yy * w).sum() / w_sum)
-        else:
-            cx, cy = float(px), float(py)
-        src_cam.append([cx, cy])
-        dst_grid.append([gx, gy])
-
-    if len(src_cam) >= 4:
-        cam_arr = np.array(src_cam, dtype=np.float32)
-        grid_arr = np.array(dst_grid, dtype=np.float32)
-        H, _ = cv2.findHomography(cam_arr, grid_arr, cv2.RANSAC, 3.5)
-        if H is not None:
-            H = H.astype(np.float32)
-            proj = cv2.perspectiveTransform(cam_arr.reshape(-1, 1, 2), H).reshape(-1, 2)
-            err_px = (proj - grid_arr) * np.array([SCALE_X, SCALE_Y], dtype=np.float32)
-            rms = float(np.sqrt(np.mean(np.sum(err_px ** 2, axis=1))))
-            H_inv = np.linalg.inv(H)
-            gc = np.array([[[0, 0], [GRID_W, 0], [GRID_W, GRID_H], [0, GRID_H]]], dtype=np.float32)
-            cam_quad = cv2.perspectiveTransform(gc, H_inv)[0]
-            if cv2.contourArea(cam_quad) > 1200 and rms < 45.0:
-                status = f"Calibrated {mode} ({len(src_cam)}/9 pts, ±{rms:.1f} px RMS)"
-                save_mode_calibration(state, mode, H, cam_quad, status)
-                with state.lock:
-                    state.calibrating = False
-                    state.set_toast(f"CALIBRATED  ±{rms:.1f} PX PRECISION", (52, 211, 153), 2.8)
-                return
-
-    with state.lock:
-        state.calibrating = False
-        state.calib_status = f"Auto-cal saw {len(src_cam)}/9 pts — aim Projection Cam at full display or Click 4 Corners"
-        state.set_toast("AIM PROJECTION CAM AT FULL SCREEN (OR CLICK 4 CORNERS)", (251, 191, 36), 3.0)

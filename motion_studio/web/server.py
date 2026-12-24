@@ -1,618 +1,375 @@
-"""Captive Portal, Dual-Portal RBAC API, Thumbnail & MJPEG Server for Motion Studio Pro."""
+"""The controls: a captive portal, a small API with two roles, and the camera preview."""
 
-from http.cookies import SimpleCookie
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from io import BytesIO
 import json
+import logging
 from pathlib import Path
 import re
+import threading
 import time
 from urllib.parse import parse_qs, urlparse
 
-from ..auth import AuthManager, SESSION_COOKIE, load_wifi_info
+from .. import calibration, config
+from ..auth import SESSION_COOKIE, SESSION_TTL_SEC, load_wifi_info
+from ..overlays import portal_address
 from ..qr_util import build_wifi_qr_payload, make_qr_png
-from ..vision import (
-    apply_manual_quad,
-    clear_mode_calibration,
-    discover_cameras,
-    load_studio_config,
-    parse_mode_calibration,
-    save_studio_config,
-)
+from ..studio import SETTINGS
+from ..vision import discover_cameras
 
-UI_HTML_PATH = Path(__file__).parent / "index.html"
-ASSETS_BG_DIR = Path(__file__).resolve().parent.parent / "assets" / "bg"
+log = logging.getLogger(__name__)
 
-CAPTIVE_PROBE_PATHS = {
-    "/generate_204",
-    "/gen_204",
-    "/hotspot-detect.html",
-    "/library/test/success.html",
-    "/connecttest.txt",
-    "/ncsi.txt",
-    "/canonical.html",
-    "/success.txt",
-    "/redirect",
-    "/fwlink",
+WEB_DIR = Path(__file__).resolve().parent
+ASSETS_DIR = WEB_DIR.parent / "assets"
+PAGES = {
+    "/": (WEB_DIR / "index.html", "text/html; charset=utf-8"),
+    "/portal.css": (WEB_DIR / "portal.css", "text/css; charset=utf-8"),
+    "/portal.js": (WEB_DIR / "portal.js", "text/javascript; charset=utf-8"),
+    "/font.ttf": (ASSETS_DIR / "fonts" / "LilitaOne-Regular.ttf", "font/ttf"),
 }
+SECURITY_HEADERS = (
+    ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"), ("Referrer-Policy", "no-referrer"),
+    ("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"),
+)
+# Addresses phones and computers open to find out whether a network has a portal.
+PROBES = {
+    "/generate_204", "/gen_204", "/hotspot-detect.html", "/library/test/success.html", "/connecttest.txt", "/ncsi.txt",
+    "/canonical.html", "/success.txt", "/redirect", "/fwlink",
+}
+APPLE_PROBES = {"/hotspot-detect.html", "/library/test/success.html"}
+APPLE_SUCCESS = b"<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>"
+PORTAL_IN_USE = 20.0    # seconds since the last request of an open portal page
+OWN_HOSTS = re.compile(r"localhost|motionstudio(\.local)?|pi\d?(\.local)?|raspberrypi(\.local)?|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+"
+                       r"|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+")
+LARGEST_BODY = 65536
+GUEST, ADMIN = ("player", "admin"), ("admin",)
 
-_SAFE_THUMB_RE = re.compile(r"^[a-z0-9_]+$")
-_THUMB_CACHE: dict[str, bytes] = {}
+
+def next_preview(studio, after, timeout=0.65):
+    """The first camera preview newer than ``after``. Never an old picture when the camera stalls."""
+    deadline = time.monotonic() + timeout
+    while studio.running and time.monotonic() < deadline:
+        with studio.lock:
+            studio.last_preview_request = time.monotonic()
+            stamp = studio.preview_ts
+            if stamp > after and time.monotonic() - stamp < 0.4 and studio.debug_jpeg:
+                return studio.debug_jpeg, stamp
+        time.sleep(0.02)
+    return b"", after
 
 
-def _load_thumbnail_jpeg(name: str) -> bytes:
-    """Serve a cached 360x202 JPEG thumbnail from Nano Banana HD arena artwork."""
-    if not _SAFE_THUMB_RE.match(name):
-        return b""
-    if name in _THUMB_CACHE:
-        return _THUMB_CACHE[name]
-    src = ASSETS_BG_DIR / f"{name}.jpg"
-    if not src.exists():
-        return b""
-    try:
-        from PIL import Image
+class Handler(BaseHTTPRequestHandler):
+    """One request. ``studio``, ``auth``, ``vision`` and the catalog are set by start_studio_server."""
 
-        im = Image.open(src).convert("RGB").resize((360, 202), Image.Resampling.LANCZOS)
-        buf = BytesIO()
-        im.save(buf, format="JPEG", quality=82, optimize=True)
-        data = buf.getvalue()
-        _THUMB_CACHE[name] = data
-        return data
-    except Exception:
+    studio = auth = vision = None
+    catalog, categories, thumbs = (), {}, {}
+    seen = {}  # address of a phone -> when its portal page last asked for something
+    protocol_version = "HTTP/1.1"
+    timeout = 30
+
+    def log_message(self, *_):
+        pass
+
+    # -- answers ------------------------------------------------------------------
+    def send(self, data, kind, code=200, cache="no-store", headers=()):
+        self.send_response(code)
+        for name, value in (("Content-Type", kind), ("Content-Length", str(len(data))), ("Cache-Control", cache), *SECURITY_HEADERS, *headers):
+            self.send_header(name, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def json(self, value, code=200, headers=()):
+        self.send(json.dumps(value).encode(), "application/json; charset=utf-8", code, headers=headers)
+
+    def refuse(self, code, message):
+        self.json({"error": message}, code)
+
+    # -- questions ----------------------------------------------------------------
+    @property
+    def client(self):
+        return self.client_address[0]
+
+    def session(self):
         try:
-            import cv2
+            cookie = SimpleCookie(self.headers.get("Cookie", "")).get(SESSION_COOKIE)
+        except CookieError:
+            return None
+        return self.auth.verify_session(cookie.value) if cookie else None
 
-            img = cv2.imread(str(src))
-            if img is None:
-                return b""
-            small = cv2.resize(img, (360, 202), interpolation=cv2.INTER_AREA)
-            ok, enc = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 82])
-            if ok:
-                data = enc.tobytes()
-                _THUMB_CACHE[name] = data
-                return data
-        except Exception:
-            pass
-    return b""
-
-
-def _switch_view_mode(state, mode: str):
-    if mode not in ("wall", "floor", "mirror"):
-        return
-    cfg = load_studio_config()
-    cfg["view_mode"] = mode
-    save_studio_config(cfg)
-    H, quad, cstat = (
-        parse_mode_calibration(cfg, mode)
-        if mode in ("wall", "floor")
-        else (None, None, "EyeToy Mirror (player camera)")
-    )
-    with state.lock:
-        state.view_mode = mode
-        if mode in ("wall", "floor"):
-            state.homography = H
-            state.cam_quad = quad
-            state.calib_status = cstat
+    def allowed(self, roles, change=False):
+        """The session if it may do this. Otherwise the refusal has been sent."""
+        session = self.session()
+        if session is None:
+            self.refuse(401, "Please sign in")
+        elif session["role"] not in roles:
+            self.refuse(403, "Only the admin may do this")
+        elif change and not self.auth.verify_csrf(session, self.headers.get("X-CSRF-Token", "")):
+            self.refuse(403, "This page is out of date. Please reload it.")
         else:
-            state.calib_status = "EyeToy Mirror (player-facing camera)"
-        labels = {
-            "wall": ("WALL / SCREEN MODE", (34, 211, 238)),
-            "floor": ("FLOOR PROJECTION MODE", (52, 211, 153)),
-            "mirror": ("EYETOY MIRROR MODE", (244, 114, 182)),
-        }
-        txt, col = labels[mode]
-        state.set_toast(txt, col)
+            return session
+        return None
 
+    def body(self):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if not 0 < length <= LARGEST_BODY:
+            self.close_connection = self.close_connection or length > 0
+            return {}
+        try:
+            value = json.loads(self.rfile.read(length))
+        except ValueError:
+            return {}
+        return value if isinstance(value, dict) else {}
 
-def start_studio_server(
-    state,
-    catalog: list,
-    auth: AuthManager,
-    vision=None,
-    port: int = 8080,
-    host: str = "0.0.0.0",
-):
-    """Launch multi-threaded Captive Portal & Dual-Portal Studio Web Server."""
-    import threading
-
-    scene_ids = {s["id"] for s in catalog}
-
-    class StudioHandler(BaseHTTPRequestHandler):
-        def log_message(self, fmt, *args):
-            pass
-
-        def _client_ip(self) -> str:
-            return self.client_address[0] if self.client_address else "unknown"
-
-        def _get_session(self) -> dict | None:
-            raw_cookie = self.headers.get("Cookie", "")
-            if not raw_cookie:
-                return None
-            jar = SimpleCookie()
-            try:
-                jar.load(raw_cookie)
-            except Exception:
-                return None
-            morsel = jar.get(SESSION_COOKIE)
-            if morsel is None:
-                return None
-            return auth.verify_session(morsel.value)
-
-        def _send_security_headers(self):
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header(
-                "Content-Security-Policy",
-                "default-src 'self'; img-src 'self' data: blob:; "
-                "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline';",
-            )
-
-        def _send_json(self, obj, code=200, extra_headers=None):
-            data = json.dumps(obj).encode("utf-8")
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self._send_security_headers()
-            if extra_headers:
-                for k, v in extra_headers:
-                    self.send_header(k, v)
-            self.end_headers()
-            self.wfile.write(data)
-
-        def _send_bytes(self, data: bytes, ctype: str, cache="no-store", code=200):
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", cache)
-            self._send_security_headers()
-            self.end_headers()
-            self.wfile.write(data)
-
-        def _read_json_body(self) -> dict:
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length <= 0 or length > 65536:
-                return {}
-            raw = self.rfile.read(length)
-            try:
-                parsed = json.loads(raw.decode("utf-8"))
-                return parsed if isinstance(parsed, dict) else {}
-            except Exception:
-                return {}
-
-        def _require_role(self, allowed_roles: tuple[str, ...], require_csrf=False) -> dict | None:
-            sess = self._get_session()
-            if not sess:
-                self._send_json({"error": "Authentication required"}, 401)
-                return None
-            if sess["role"] not in allowed_roles:
-                self._send_json({"error": "Admin privileges required"}, 403)
-                return None
-            if require_csrf:
-                hdr = self.headers.get("X-CSRF-Token", "")
-                if not auth.verify_csrf(sess, hdr):
-                    self._send_json({"error": "Invalid CSRF token"}, 403)
-                    return None
-            return sess
-
-        def _is_captive_redirect_needed(self, path: str) -> bool:
-            if path in CAPTIVE_PROBE_PATHS:
-                return True
-            host_hdr = (self.headers.get("Host") or "").split(":")[0].lower()
-            if host_hdr and not (
-                host_hdr in ("localhost", "127.0.0.1", "pi2", "pi2.local", "motionstudio.local")
-                or host_hdr.startswith("192.168.")
-                or host_hdr.startswith("10.")
-                or host_hdr.startswith("172.")
-            ):
-                return True
+    # -- captive portal -------------------------------------------------------------
+    def captive(self, path):
+        """Lead a phone that has just joined the Wi-Fi to the controls."""
+        host = self.headers.get("Host", "").rsplit(":", 1)[0].lower()
+        if path not in PROBES and (not host or OWN_HOSTS.fullmatch(host)):
             return False
+        if path in APPLE_PROBES and time.monotonic() - self.seen.get(self.client, -1e9) < PORTAL_IN_USE:
+            # The controls are open. An iPhone then offers "Done" and stays on this Wi-Fi.
+            self.send(APPLE_SUCCESS, "text/html")
+            return True
+        target = load_wifi_info()["portal_url"].rstrip("/") + "/?captive=1"
+        self.send(f'<a href="{target}">Open Motion Studio</a>'.encode(), "text/html; charset=utf-8", 302, headers=[("Location", target)])
+        return True
 
-        def do_GET(self):
-            parsed = urlparse(self.path)
-            path = parsed.path
+    # -- methods ----------------------------------------------------------------------
+    def do_GET(self):
+        url = urlparse(self.path)
+        if self.captive(url.path):
+            return
+        page = PAGES.get("/" if url.path in ("/index.html", "/login") else url.path)
+        if page:
+            if url.path != "/font.ttf":
+                self.seen[self.client] = time.monotonic()
+            self.send(page[0].read_bytes(), page[1], cache="max-age=604800" if url.path == "/font.ttf" else "no-cache")
+        elif url.path.startswith("/thumb/"):
+            card = self.thumbs.get(url.path[7:])
+            if card is None:
+                self.refuse(404, "No such picture")
+            else:
+                self.send(card.read_bytes(), "image/jpeg", cache="max-age=86400")
+        elif url.path in self.GET:
+            self.GET[url.path](self, parse_qs(url.query))
+        else:
+            self.refuse(404, "Not found")
 
-            # Captive portal interception for iOS, Android, Windows & macOS
-            if self._is_captive_redirect_needed(path):
-                wifi = load_wifi_info()
-                target = wifi.get("portal_url", "http://192.168.4.1").rstrip("/") + "/?captive=1"
-                body = (
-                    f'<!doctype html><html><head><meta http-equiv="refresh" content="0;url={target}">'
-                    f'<title>Motion Studio Portal</title></head><body>'
-                    f'<a href="{target}">Open Motion Studio</a></body></html>'
-                ).encode()
-                self.send_response(302)
-                self.send_header("Location", target)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(body)
-                return
+    do_HEAD = do_GET
 
-            with state.lock:
-                state.last_web_activity = time.monotonic()
+    def do_POST(self):
+        path = urlparse(self.path).path
+        data = self.body()
+        if path not in self.POST:
+            self.refuse(404, "Not found")
+            return
+        answer, roles = self.POST[path]
+        if roles is None or self.allowed(roles, change=True):
+            answer(self, data)
 
-            if path in ("/", "/index.html", "/login"):
-                html = UI_HTML_PATH.read_bytes()
-                self._send_bytes(html, "text/html; charset=utf-8")
-                return
+    # -- GET ----------------------------------------------------------------------------
+    def get_me(self, _query):
+        session, wifi = self.session(), load_wifi_info()
+        self.json({
+            "authenticated": session is not None, "role": session["role"] if session else None, "csrf": session["csrf"] if session else "",
+            "player_pin_required": self.auth.player_pin_required, "wifi_ssid": wifi["ssid"], "setup_complete": self.studio.setup_complete,
+        })
 
-            if path.startswith("/thumb/") and path.endswith(".jpg"):
-                name = path[len("/thumb/"):-4]
-                data = _load_thumbnail_jpeg(name)
-                if data:
-                    self._send_bytes(data, "image/jpeg", cache="public, max-age=86400")
-                else:
-                    self.send_error(404)
-                return
+    def get_catalog(self, _query):
+        self.json({"categories": self.categories, "scenes": self.catalog})
 
-            if path == "/api/auth/me":
-                sess = self._get_session()
-                wifi = load_wifi_info()
-                self._send_json({
-                    "authenticated": sess is not None,
-                    "role": sess["role"] if sess else None,
-                    "csrf": sess["csrf"] if sess else "",
-                    "player_pin_required": auth.player_pin_required,
-                    "wifi_ssid": wifi["ssid"],
-                    "portal_url": wifi["portal_url"],
-                    "setup_complete": state.setup_complete,
-                })
-                return
+    def get_status(self, _query):
+        session = self.session()
+        self.seen[self.client] = time.monotonic()
+        self.json(self.studio.status(admin=bool(session) and session["role"] == "admin"))
 
-            if path == "/api/catalog":
-                self._send_json(catalog)
-                return
+    def get_cameras(self, _query):
+        if self.allowed(ADMIN):
+            self.studio.detected_cameras = discover_cameras()
+            self.json({"cameras": self.studio.detected_cameras, "screen_cam_id": self.studio.screen_cam_id, "player_cam_id": self.studio.player_cam_id})
 
-            if path == "/api/qr/wifi.png":
-                wifi = load_wifi_info()
-                payload = build_wifi_qr_payload(wifi["ssid"], wifi.get("password", ""))
-                png = make_qr_png(payload, 280)
-                if png:
-                    self._send_bytes(png, "image/png", cache="no-store")
-                else:
-                    self.send_error(503, "QR library not available")
-                return
+    def get_snapshot(self, query):
+        if self.allowed(ADMIN):
+            picture = self.vision.capture_camera_jpeg(query.get("cam_id", [""])[0]) if self.vision else b""
+            if picture:
+                self.send(picture, "image/jpeg")
+            else:
+                self.refuse(503, "No picture from this camera")
 
-            if path == "/api/qr/url.png":
-                wifi = load_wifi_info()
-                url = wifi["portal_url"] if wifi.get("ap_enabled") else wifi["eth_url"]
-                png = make_qr_png(url, 280)
-                if png:
-                    self._send_bytes(png, "image/png", cache="no-store")
-                else:
-                    self.send_error(503, "QR library not available")
-                return
+    def get_wifi(self, _query):
+        if self.allowed(ADMIN):
+            wifi = load_wifi_info()
+            self.json({"ssid": wifi["ssid"], "password": wifi.get("password", ""), "address": portal_address(wifi),
+                       "player_pin_required": self.auth.player_pin_required})
 
-            if path == "/api/status":
-                sess = self._get_session()
-                is_admin = bool(sess and sess["role"] == "admin")
-                with state.lock:
-                    base = {
-                        "scene": state.scene_id,
-                        "view_mode": state.view_mode,
-                        "game_speed": state.game_speed,
-                        "audio_on": state.audio_on,
-                        "paused": state.paused,
-                        "score": state.score,
-                        "combo": state.combo,
-                        "best": state.best,
-                        "setup_complete": state.setup_complete,
-                    }
-                    if is_admin:
-                        base.update({
-                            "track_mode": state.track_mode,
-                            "screen_scale": state.screen_scale,
-                            "threshold": state.threshold,
-                            "bright_threshold": state.bright_threshold,
-                            "min_area": state.min_area,
-                            "smoothing": state.smoothing,
-                            "mirror_alpha": state.mirror_alpha,
-                            "flip_h": state.flip_h,
-                            "floor_rotate_180": state.floor_rotate_180,
-                            "show_aura": state.show_aura,
-                            "minimal_hud": state.minimal_hud,
-                            "show_grid": state.show_grid,
-                            "show_qr_overlay": state.show_qr_overlay,
-                            "calib_status": state.calib_status,
-                            "cam_fps": state.cam_fps,
-                            "game_fps": state.game_fps,
-                            "blobs": len(state.latest_blobs),
-                            "temp": state.temp_str,
-                            "power_ok": state.power_ok,
-                            "screen_cam_id": state.screen_cam_id,
-                            "player_cam_id": state.player_cam_id,
-                            "active_cam_id": state.active_cam_id,
-                            "dual_cam_available": len(state.detected_cameras) >= 2,
-                        })
-                self._send_json(base)
-                return
+    def _code(self, text):
+        picture = make_qr_png(text, 280)
+        if picture:
+            self.send(picture, "image/png")
+        else:
+            self.refuse(503, "The qrcode package is not installed")
 
-            if path == "/api/admin/cameras":
-                if not self._require_role(("admin",)):
+    def get_wifi_code(self, _query):
+        if self.allowed(ADMIN):
+            wifi = load_wifi_info()
+            self._code(build_wifi_qr_payload(wifi["ssid"], wifi.get("password", "")))
+
+    def get_address_code(self, _query):
+        self._code(portal_address(load_wifi_info()))
+
+    def get_preview(self, _query):
+        if self.allowed(ADMIN):
+            picture, _ = next_preview(self.studio, time.monotonic())
+            if picture:
+                self.send(picture, "image/jpeg")
+            else:
+                self.refuse(503, "The camera sends no picture")
+
+    def get_stream(self, _query):
+        if not self.allowed(ADMIN):
+            return
+        self.close_connection = True
+        self.send_response(200)
+        for name, value in (("Content-Type", "multipart/x-mixed-replace; boundary=frame"), ("Cache-Control", "no-store"), *SECURITY_HEADERS):
+            self.send_header(name, value)
+        self.end_headers()
+        stamp = time.monotonic()
+        try:
+            while self.studio.running:
+                picture, stamp = next_preview(self.studio, stamp)
+                if picture:
+                    head = f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(picture)}\r\n\r\n"
+                    self.wfile.write(head.encode() + picture + b"\r\n")
+                time.sleep(0.12)
+        except OSError:
+            pass  # the page was closed
+
+    # -- POST ---------------------------------------------------------------------------
+    def post_login(self, data):
+        role = data.get("role", "player")
+        if role == "admin":
+            good, message = self.auth.authenticate_admin(str(data.get("password", "")), self.client)
+        elif role == "player":
+            good, message = self.auth.authenticate_player(str(data.get("pin", "")), self.client)
+        else:
+            self.refuse(400, "Unknown role")
+            return
+        if not good:
+            self.refuse(429 if "wait" in message.lower() else 401, message)
+            return
+        if role == "admin" and self.studio.first_password:
+            self.studio.first_password, self.studio.show_qr_overlay = "", False
+        token, csrf = self.auth.issue_session(role)
+        cookie = f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SEC}"
+        self.json({"ok": True, "role": role, "csrf": csrf, "setup_complete": self.studio.setup_complete}, headers=[("Set-Cookie", cookie)])
+
+    def post_logout(self, _data):
+        self.json({"ok": True}, headers=[("Set-Cookie", f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")])
+
+    def _change(self, data, guest):
+        studio = self.studio
+        refused = studio.apply({k: v for k, v in data.items() if k in SETTINGS}, guest=guest)
+        if "scene" in data and not studio.open_scene(data["scene"]):
+            refused["scene"] = "is unknown"
+        if data.get("reset_scene") is True:
+            studio.reset_scene_req = True
+        if data.get("clear_canvas") is True:
+            studio.clear_canvas_req = True
+        if refused:
+            self.json({"ok": False, "error": "; ".join(f"{name} {why}" for name, why in refused.items()), "refused": refused}, 400)
+        else:
+            self.json({"ok": True})
+
+    def post_play(self, data):
+        self._change(data, guest=True)
+
+    def post_config(self, data):
+        self._change(data, guest=False)
+
+    def post_clock(self, data):
+        seconds = data.get("local_seconds")
+        if isinstance(seconds, (int, float)) and 1.7e9 < seconds < 1e11:
+            self.studio.set_clock(seconds)
+            self.json({"ok": True})
+        else:
+            self.refuse(400, "Not a time")
+
+    def post_calibrate(self, _data):
+        self.studio.calib_request = True
+        self.json({"ok": True})
+
+    def post_corners(self, data):
+        try:
+            good = calibration.apply_corners(self.studio, data.get("points"))
+        except (TypeError, ValueError):
+            good = False
+        if good:
+            self.studio.set_toast("Calibration saved", "good")
+            self.json({"ok": True})
+        else:
+            self.refuse(400, "Mark the four corners of the picture, clockwise from the top left")
+
+    def post_clear_calibration(self, _data):
+        calibration.clear(self.studio, self.studio.view_mode if self.studio.view_mode in calibration.SURFACES else "wall")
+        self.studio.set_toast("Calibration removed")
+        self.json({"ok": True})
+
+    def post_cameras(self, data):
+        self.studio.assign_cameras(data.get("screen_cam_id"), data.get("player_cam_id"), swap=data.get("swap") is True)
+        self.studio.set_toast("Cameras changed")
+        self.json({"ok": True})
+
+    def post_setup_done(self, _data):
+        config.update(setup_complete=True)
+        self.studio.setup_complete = True
+        self.studio.apply({"show_grid": False, "show_qr_overlay": False})
+        self.studio.set_toast("Ready to play!", "good")
+        self.json({"ok": True})
+
+    def post_access(self, data):
+        done = []
+        for key, change in (("admin_password", self.auth.update_admin_password), ("player_pin", self.auth.update_player_pin)):
+            if key in data and (data[key] or key == "player_pin"):
+                good, message = change(str(data[key] or ""))
+                if not good:
+                    self.refuse(400, message)
                     return
-                cams = discover_cameras()
-                with state.lock:
-                    state.detected_cameras = cams
-                    resp = {
-                        "cameras": cams,
-                        "screen_cam_id": state.screen_cam_id,
-                        "player_cam_id": state.player_cam_id,
-                        "active_cam_id": state.active_cam_id,
-                    }
-                self._send_json(resp)
-                return
+                done.append(message)
+        self.json({"ok": True, "message": ". ".join(done) or "Nothing changed"})
 
-            if path == "/api/admin/camera_snap.jpg":
-                if not self._require_role(("admin",)):
-                    return
-                qs = parse_qs(parsed.query)
-                cam_id = (qs.get("cam_id") or [""])[0]
-                data = vision.capture_camera_jpeg(cam_id) if vision is not None else b""
-                if data:
-                    self._send_bytes(data, "image/jpeg")
-                else:
-                    self.send_error(404)
-                return
+    GET = {
+        "/api/auth/me": get_me, "/api/catalog": get_catalog, "/api/status": get_status, "/api/admin/cameras": get_cameras,
+        "/api/admin/camera_snap.jpg": get_snapshot, "/api/admin/wifi": get_wifi, "/api/qr/wifi.png": get_wifi_code,
+        "/api/qr/url.png": get_address_code, "/preview.jpg": get_preview, "/stream.mjpg": get_stream,
+    }
+    # Who may post what. None: before signing in.
+    POST = {
+        "/api/auth/login": (post_login, None), "/api/auth/logout": (post_logout, None), "/api/play": (post_play, GUEST),
+        "/api/config": (post_config, ADMIN), "/api/admin/clock": (post_clock, ADMIN), "/api/calibrate": (post_calibrate, ADMIN),
+        "/api/manual_quad": (post_corners, ADMIN), "/api/clear_calib": (post_clear_calibration, ADMIN),
+        "/api/admin/cameras": (post_cameras, ADMIN), "/api/admin/wizard_complete": (post_setup_done, ADMIN),
+        "/api/admin/auth_settings": (post_access, ADMIN),
+    }
 
-            if path == "/api/admin/wifi":
-                if not self._require_role(("admin",)):
-                    return
-                wifi = load_wifi_info()
-                wifi["player_pin_required"] = auth.player_pin_required
-                self._send_json(wifi)
-                return
 
-            if path == "/preview.jpg":
-                if not self._require_role(("admin",)):
-                    return
-                with state.lock:
-                    jpg = state.debug_jpeg
-                if jpg:
-                    self._send_bytes(jpg, "image/jpeg")
-                else:
-                    self.send_error(503)
-                return
+class Server(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
 
-            if path == "/stream.mjpg":
-                if not self._require_role(("admin",)):
-                    return
-                self.send_response(200)
-                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-                self.send_header("Cache-Control", "no-store")
-                self._send_security_headers()
-                self.end_headers()
-                try:
-                    while state.running:
-                        with state.lock:
-                            state.last_web_activity = time.monotonic()
-                            jpg = state.debug_jpeg
-                        if jpg:
-                            hdr = (
-                                b"--frame\r\nContent-Type: image/jpeg\r\n"
-                                b"Content-Length: " + str(len(jpg)).encode() + b"\r\n\r\n"
-                            )
-                            self.wfile.write(hdr + jpg + b"\r\n")
-                            self.wfile.flush()
-                        time.sleep(0.14)
-                except Exception:
-                    pass
-                return
+    def handle_error(self, _request, client_address):
+        log.debug("request from %s ended early", client_address, exc_info=True)
 
-            self.send_error(404)
 
-        def do_POST(self):
-            parsed = urlparse(self.path)
-            path = parsed.path
-
-            with state.lock:
-                state.last_web_activity = time.monotonic()
-
-            if path == "/api/auth/login":
-                data = self._read_json_body()
-                role = str(data.get("role", "player"))
-                ip = self._client_ip()
-                if role == "admin":
-                    ok, msg = auth.authenticate_admin(str(data.get("password", "")), ip)
-                elif role == "player":
-                    ok, msg = auth.authenticate_player(str(data.get("pin", "")), ip)
-                else:
-                    self._send_json({"error": "Invalid role"}, 400)
-                    return
-
-                if not ok:
-                    code = 429 if "wait" in msg.lower() else 401
-                    self._send_json({"error": msg}, code)
-                    return
-
-                token, csrf = auth.issue_session(role)
-                cookie = f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200"
-                self._send_json(
-                    {"ok": True, "role": role, "csrf": csrf, "setup_complete": state.setup_complete},
-                    200,
-                    extra_headers=[("Set-Cookie", cookie)],
-                )
-                return
-
-            if path == "/api/auth/logout":
-                cookie = f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
-                self._send_json({"ok": True}, 200, extra_headers=[("Set-Cookie", cookie)])
-                return
-
-            # Player-accessible playback controls (strictly allow-listed!)
-            if path == "/api/play":
-                if not self._require_role(("player", "admin"), require_csrf=True):
-                    return
-                data = self._read_json_body()
-                with state.lock:
-                    if "scene" in data and data["scene"] in scene_ids:
-                        state.scene_id = data["scene"]
-                        sc_meta = next((s for s in catalog if s["id"] == data["scene"]), None)
-                        if sc_meta:
-                            state.set_toast(sc_meta["name"].upper(), tuple(sc_meta["accent"]))
-                    if "audio_on" in data:
-                        state.audio_on = bool(data["audio_on"])
-                    if "paused" in data:
-                        state.paused = bool(data["paused"])
-                    if "game_speed" in data:
-                        state.game_speed = max(0.4, min(2.0, float(data["game_speed"])))
-                    if data.get("reset_scene"):
-                        state.reset_scene_req = True
-                    if data.get("clear_canvas"):
-                        state.clear_canvas_req = True
-                self._send_json({"ok": True})
-                return
-
-            # Admin-only configuration & calibration endpoints
-            if path == "/api/config":
-                if not self._require_role(("admin",), require_csrf=True):
-                    return
-                data = self._read_json_body()
-                if "view_mode" in data and data["view_mode"] in ("wall", "floor", "mirror"):
-                    _switch_view_mode(state, data["view_mode"])
-                with state.lock:
-                    if "scene" in data and data["scene"] in scene_ids:
-                        state.scene_id = data["scene"]
-                        sc_meta = next((s for s in catalog if s["id"] == data["scene"]), None)
-                        if sc_meta:
-                            state.set_toast(sc_meta["name"].upper(), tuple(sc_meta["accent"]))
-                    if "track_mode" in data and data["track_mode"] in ("motion", "bright"):
-                        state.track_mode = data["track_mode"]
-                    if "screen_scale" in data and data["screen_scale"] in ("small", "medium", "huge"):
-                        state.screen_scale = data["screen_scale"]
-                    if "threshold" in data:
-                        state.threshold = max(8, min(80, int(data["threshold"])))
-                    if "bright_threshold" in data:
-                        state.bright_threshold = max(120, min(252, int(data["bright_threshold"])))
-                    if "min_area" in data:
-                        state.min_area = max(4, min(400, int(data["min_area"])))
-                    if "smoothing" in data:
-                        state.smoothing = max(0, min(80, int(data["smoothing"])))
-                    if "game_speed" in data:
-                        state.game_speed = max(0.4, min(2.0, float(data["game_speed"])))
-                    if "mirror_alpha" in data:
-                        state.mirror_alpha = max(12, min(100, int(data["mirror_alpha"])))
-                    if "flip_h" in data:
-                        state.flip_h = bool(data["flip_h"])
-                    if "floor_rotate_180" in data:
-                        state.floor_rotate_180 = bool(data["floor_rotate_180"])
-                        cfg = load_studio_config()
-                        cfg["floor_rotate_180"] = state.floor_rotate_180
-                        save_studio_config(cfg)
-                    if "show_aura" in data:
-                        state.show_aura = bool(data["show_aura"])
-                    if "minimal_hud" in data:
-                        state.minimal_hud = bool(data["minimal_hud"])
-                    if "show_grid" in data:
-                        state.show_grid = bool(data["show_grid"])
-                    if "show_qr_overlay" in data:
-                        state.show_qr_overlay = bool(data["show_qr_overlay"])
-                    if "audio_on" in data:
-                        state.audio_on = bool(data["audio_on"])
-                    if "paused" in data:
-                        state.paused = bool(data["paused"])
-                    if data.get("reset_scene"):
-                        state.reset_scene_req = True
-                    if data.get("clear_canvas"):
-                        state.clear_canvas_req = True
-                self._send_json({"ok": True})
-                return
-
-            if path == "/api/calibrate":
-                if not self._require_role(("admin",), require_csrf=True):
-                    return
-                with state.lock:
-                    state.calib_request = True
-                self._send_json({"ok": True})
-                return
-
-            if path == "/api/manual_quad":
-                if not self._require_role(("admin",), require_csrf=True):
-                    return
-                data = self._read_json_body()
-                pts = data.get("points")
-                if isinstance(pts, list) and len(pts) == 4:
-                    apply_manual_quad(state, pts)
-                    self._send_json({"ok": True})
-                else:
-                    self._send_json({"error": "Need 4 corner points"}, 400)
-                return
-
-            if path == "/api/clear_calib":
-                if not self._require_role(("admin",), require_csrf=True):
-                    return
-                with state.lock:
-                    mode = state.view_mode if state.view_mode in ("wall", "floor") else "wall"
-                clear_mode_calibration(state, mode)
-                with state.lock:
-                    state.set_toast("CALIBRATION CLEARED", (251, 191, 36))
-                self._send_json({"ok": True})
-                return
-
-            if path == "/api/admin/cameras":
-                if not self._require_role(("admin",), require_csrf=True):
-                    return
-                data = self._read_json_body()
-                cfg = load_studio_config()
-                with state.lock:
-                    if data.get("swap"):
-                        state.screen_cam_id, state.player_cam_id = (
-                            state.player_cam_id,
-                            state.screen_cam_id,
-                        )
-                    else:
-                        if "screen_cam_id" in data:
-                            state.screen_cam_id = str(data["screen_cam_id"])
-                        if "player_cam_id" in data:
-                            state.player_cam_id = str(data["player_cam_id"])
-                    cfg["screen_cam_id"] = state.screen_cam_id
-                    cfg["player_cam_id"] = state.player_cam_id
-                    state.set_toast("CAMERA ASSIGNMENT UPDATED", (52, 211, 153))
-                save_studio_config(cfg)
-                self._send_json({"ok": True})
-                return
-
-            if path == "/api/admin/wizard_complete":
-                if not self._require_role(("admin",), require_csrf=True):
-                    return
-                cfg = load_studio_config()
-                cfg["setup_complete"] = True
-                save_studio_config(cfg)
-                with state.lock:
-                    state.setup_complete = True
-                    state.show_grid = False
-                    state.show_qr_overlay = False
-                    state.set_toast("SETUP COMPLETE — READY TO PLAY!", (52, 211, 153), 3.0)
-                self._send_json({"ok": True})
-                return
-
-            if path == "/api/admin/auth_settings":
-                if not self._require_role(("admin",), require_csrf=True):
-                    return
-                data = self._read_json_body()
-                msgs = []
-                if "admin_password" in data and data["admin_password"]:
-                    ok, msg = auth.update_admin_password(str(data["admin_password"]))
-                    if not ok:
-                        self._send_json({"error": msg}, 400)
-                        return
-                    msgs.append(msg)
-                if "player_pin" in data:
-                    ok, msg = auth.update_player_pin(data["player_pin"])
-                    if not ok:
-                        self._send_json({"error": msg}, 400)
-                        return
-                    msgs.append(msg)
-                self._send_json({"ok": True, "message": "; ".join(msgs) or "Saved"})
-                return
-
-            self.send_error(404)
-
-    class ReusableThreadingHTTPServer(ThreadingHTTPServer):
-        allow_reuse_address = True
-
-    srv = ReusableThreadingHTTPServer((host, port), StudioHandler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv
+def start_studio_server(studio, catalog, auth, vision=None, *, categories=None, port=8080, host="0.0.0.0"):
+    """Serve the controls from background threads."""
+    handler = type("StudioHandler", (Handler,), {
+        "studio": studio, "auth": auth, "vision": vision, "catalog": catalog, "categories": categories or {}, "seen": {},
+        "thumbs": {path.name: path for path in (ASSETS_DIR / "cards").glob("*.jpg")},
+    })
+    server = Server((host, port), handler)
+    threading.Thread(target=server.serve_forever, daemon=True, name="web").start()
+    return server

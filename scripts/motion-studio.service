@@ -1,18 +1,15 @@
+# Installed by setup_pi_ap.sh, which fills in the user and the folder.
 [Unit]
-Description=Pi 2 Motion Studio Pro (GPU Interactive Projection & EyeToy Studio)
-After=network-online.target sound.target motion-studio-ap-net.service
-Wants=network-online.target
+Description=Motion Studio, interactive projections for walls and floors
+After=sound.target motion-studio-ap-net.service
 
 [Service]
 Type=simple
-User=randy
-Group=randy
+User=@USER@
 SupplementaryGroups=video render input audio
-WorkingDirectory=/home/randy
+WorkingDirectory=@FOLDER@
 Environment=SDL_VIDEODRIVER=kmsdrm
 Environment=SDL_AUDIODRIVER=alsa
-Environment=SDL_RENDER_SCALE_QUALITY=1
-Environment=HOME=/home/randy
 ExecStart=/usr/bin/python3 -u -m motion_studio.app
 Restart=on-failure
 RestartSec=3

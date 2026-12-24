@@ -89,7 +89,8 @@ class AuthManager:
         if self.path.exists():
             try:
                 data = json.loads(self.path.read_text(encoding="utf-8"))
-                if "signing_key" in data and "admin_hash" in data:
+                # A first password that nobody has used yet may never have been read. Show a new one.
+                if "signing_key" in data and "admin_hash" in data and data.get("admin_seen", True):
                     return data
             except Exception:
                 pass
@@ -105,6 +106,7 @@ class AuthManager:
             "player_pin_salt": "",
             "player_pin_hash": "",
             "admin_password_changed": False,
+            "admin_seen": False,
         }
         self.first_boot_admin_password = initial_pw
         self._persist(data)
@@ -112,11 +114,14 @@ class AuthManager:
 
     def _persist(self, data: dict):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        try:
-            os.chmod(self.path, 0o600)
-        except OSError:
-            pass
+        # Written aside and then moved, so that pulling the plug cannot leave half a file.
+        fresh = self.path.with_suffix(".new")
+        fresh.unlink(missing_ok=True)
+        with open(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
+            json.dump(data, file, indent=2)
+            file.flush()
+            os.fsync(file.fileno())
+        fresh.replace(self.path)
 
     @property
     def player_pin_required(self) -> bool:
@@ -153,6 +158,11 @@ class AuthManager:
             expected = self._data.get("admin_hash", "")
         if _verify_secret(password, salt, expected):
             self._clear_failures(client_ip)
+            with self.lock:
+                self.first_boot_admin_password = None
+                if not self._data.get("admin_seen", True):
+                    self._data["admin_seen"] = True
+                    self._persist(self._data)
             return True, "ok"
         self._record_failure(client_ip)
         return False, "Invalid Admin password"
@@ -180,7 +190,7 @@ class AuthManager:
         with self.lock:
             self._data["admin_salt"] = salt_hex
             self._data["admin_hash"] = hash_hex
-            self._data["admin_password_changed"] = True
+            self._data["admin_password_changed"] = self._data["admin_seen"] = True
             self.first_boot_admin_password = None
             self._persist(self._data)
         return True, "Admin password updated"
@@ -243,4 +253,4 @@ class AuthManager:
         if not session or not header_token:
             return False
         expected = session.get("csrf", "")
-        return bool(expected) and hmac.compare_digest(expected, header_token)
+        return bool(expected) and hmac.compare_digest(expected.encode(), header_token.encode("utf-8", "replace"))
