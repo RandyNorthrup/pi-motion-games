@@ -7,7 +7,7 @@
 | Borders and names of countries | `countries.json`, `*_ids.png` and `map_land.png` in `assets/world` | [Natural Earth](https://www.naturalearthdata.com/), 1:50m countries, public domain. Prepared by `scripts/build_world.py` |
 | Clouds, noise, lights and shadows | `assets/world/clouds.jpg`, `assets/noise.png`, `gfx.py` | Computed. Part of this project |
 | Music and sound effects | `assets/audio` | Composed and synthesized by `scripts/build_audio.py`. Part of this project |
-| Lettering | `assets/fonts` | [Lilita One](https://fonts.google.com/specimen/Lilita+One) by Juan Montoreano, [SIL Open Font License 1.1](../motion_studio/assets/fonts/OFL.txt). `scripts/build_letters.py` draws `letters.png` from it |
+| Lettering | `assets/fonts` | [Lilita One](https://fonts.google.com/specimen/Lilita+One) by Juan Montoreano, [SIL Open Font License 1.1](../motion_games/assets/fonts/OFL.txt). `scripts/build_letters.py` draws `letters.png` from it |
 
 The melodies of the rainbow piano are traditional and in the public domain.
 

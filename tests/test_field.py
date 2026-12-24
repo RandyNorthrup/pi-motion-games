@@ -3,9 +3,9 @@
 import numpy as np
 import pytest
 
-from motion_studio.engine.field import SHARED, Field
-from motion_studio.simulation import players
-from motion_studio.stage import Room
+from motion_games.engine.field import SHARED, Field
+from motion_games.simulation import players
+from motion_games.stage import Room
 
 
 def at(*points):

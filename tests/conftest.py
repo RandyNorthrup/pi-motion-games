@@ -8,11 +8,11 @@ import numpy as np
 import pygame
 import pytest
 
-from motion_studio import config
-from motion_studio.engine.gl import GLError
-from motion_studio.gfx import GfxEngine
-from motion_studio.scenes import SCENES
-from motion_studio.studio import Studio
+from motion_games import config
+from motion_games.engine.gl import GLError
+from motion_games.gfx import GfxEngine
+from motion_games.scenes import SCENES
+from motion_games.studio import Studio
 
 
 @pytest.fixture(autouse=True)
@@ -27,11 +27,11 @@ def studio():
 
 @pytest.fixture(scope="session")
 def gfx():
-    """The real renderer in a hidden window. CI sets MOTION_STUDIO_NEEDS_GL, so that a lack of OpenGL ES is an error."""
+    """The real renderer in a hidden window. CI sets MOTION_GAMES_NEEDS_GL, so that a lack of OpenGL ES is an error."""
     try:
         engine = GfxEngine(hidden=True, vsync=False)
     except (pygame.error, GLError, OSError) as error:
-        if os.environ.get("MOTION_STUDIO_NEEDS_GL"):
+        if os.environ.get("MOTION_GAMES_NEEDS_GL"):
             raise
         pytest.skip(f"no OpenGL ES 2: {error}")
     yield engine

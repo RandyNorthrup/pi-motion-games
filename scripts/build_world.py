@@ -16,7 +16,7 @@ import sys
 import cv2
 import numpy as np
 
-OUT = Path(__file__).resolve().parent.parent / "motion_studio" / "assets" / "world"
+OUT = Path(__file__).resolve().parent.parent / "motion_games" / "assets" / "world"
 GLOBE = (2048, 1024)
 MAP = (1280, 720)
 NORTH, SOUTH = 83.5, -57.0

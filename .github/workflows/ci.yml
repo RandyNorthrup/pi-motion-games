@@ -23,9 +23,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install ruff bandit
       - name: Run Ruff lint checks
-        run: ruff check motion_studio scripts tests
+        run: ruff check motion_games scripts tests
       - name: Run Bandit static security analysis
-        run: bandit -r motion_studio -c pyproject.toml -ll
+        run: bandit -r motion_games -c pyproject.toml -ll
 
   test-suite:
     name: Pytest Suite (Python ${{ matrix.python-version }})
@@ -48,6 +48,6 @@ jobs:
           pip install -r requirements-dev.txt
       - name: Run the tests, with every scene on the real renderer
         env:
-          MOTION_STUDIO_NEEDS_GL: "1"
+          MOTION_GAMES_NEEDS_GL: "1"
           SDL_AUDIODRIVER: dummy
         run: xvfb-run -a python -m pytest -v --tb=short

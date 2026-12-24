@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Motion Studio: the display loop and the start of everything else."""
+"""Motion Games: the display loop and the start of everything else."""
 
 import argparse
 from collections import deque
@@ -18,18 +18,20 @@ if sys.platform == "linux" and not os.environ.get("DISPLAY") and not os.environ.
 
 import pygame
 
-from motion_studio import calibration
-from motion_studio.audio import SoundEngine
-from motion_studio.auth import AuthManager
-from motion_studio.gfx import GfxEngine
-from motion_studio.overlays import ConnectCard, Messages
-from motion_studio.program import Program, is_open
-from motion_studio.scenes import CATEGORIES, SCENES
-from motion_studio.simulation import SimulatedVision
-from motion_studio.stage import Room, Scene
-from motion_studio.studio import Studio
-from motion_studio.vision_worker import VisionProcess
-from motion_studio.web.server import start_studio_server
+from motion_games import calibration
+from motion_games.audio import SoundEngine
+from motion_games.auth import AuthManager
+from motion_games.gfx import GfxEngine
+from motion_games.navigation import Callout, WayOut
+from motion_games.overlays import ConnectCard, Messages
+from motion_games.program import Program, is_open
+from motion_games.scenes import CATEGORIES, SCENES
+from motion_games.simulation import SimulatedVision
+from motion_games.stage import Room, Scene
+from motion_games.studio import Studio
+from motion_games.turns import NEXT, animal
+from motion_games.vision_worker import VisionProcess
+from motion_games.web.server import start_studio_server
 
 log = logging.getLogger(__name__)
 
@@ -37,6 +39,11 @@ FADE_OUT, FADE_IN = 0.22, 0.45
 SETTLE = 0.35           # seconds without contacts after a scene change
 STALE = 0.18            # tracking results older than this do not count
 CAMERA_LOST = 2.5
+MENU = "menu"
+MENU_REST = 30          # seconds without anybody until the program goes on from the menu
+RESULT = 5              # seconds to look at a result before the next one takes over
+# Seconds without a sign of the player until the remote is free: with its page open on a phone, and without.
+PATIENCE_MENU, PATIENCE_GAME, PATIENCE_SCENE, PATIENCE_BLIND = (60, 30), (120, 60), (300, 90), (600, 300)
 
 
 def catalog():
@@ -82,6 +89,7 @@ class Telemetry(threading.Thread):
                 self.studio.power_ok = int(self.power.read_text(encoding="utf-8")) == 0
             except (OSError, ValueError):
                 pass  # not a Raspberry Pi
+            self.studio.look_for_cameras()
             self.studio.save()
             time.sleep(4.0)
 
@@ -92,7 +100,7 @@ class Show:
     def __init__(self, studio, gfx, sound):
         self.studio, self.gfx, self.sound = studio, gfx, sound
         self.room, self.program, self.messages = Room(studio.field), Program(), Messages(gfx)
-        self.connect = ConnectCard(gfx)
+        self.connect, self.way_out, self.callout = ConnectCard(gfx), WayOut(gfx), Callout(gfx, sound)
         self.scene, self.curtain, self.quiet_until = None, 1.0, 0.0
         self._started = self._field_ts = time.monotonic()
 
@@ -115,6 +123,7 @@ class Show:
         log.info("%s ready after %.2f s", scene_id, time.monotonic() - started)
         self.sound.music(cls.music)
         self.quiet_until = time.monotonic() + SETTLE
+        self.way_out.reset()
 
     def _change(self, dt):
         """Work the curtain. Returns True while the old scene still has to leave."""
@@ -131,14 +140,64 @@ class Show:
 
     def _autoplay(self, dt):
         studio, room = self.studio, self.room
-        if not studio.autoplay or studio.paused or self.scene is None:
-            self.program.stay = 0.0
+        resting = self.scene is not None and self.scene.id == MENU and room.absent > MENU_REST
+        if not studio.autoplay or studio.paused or self.scene is None or studio.turns.holder is not None or self.scene.id == MENU and not resting:
+            self.program.stay = 0.0  # nobody interrupts what somebody has chosen
             return
         playlist = studio.playlist or tuple(i for i, cls in SCENES.items() if cls.category != "setup" and cls.suits(studio.view_mode))
-        following = self.program.next_scene(dt, studio.scene_id, playlist, studio.autoplay_minutes * 60,
+        following = self.program.next_scene(dt, studio.scene_id, playlist, 0 if resting else studio.autoplay_minutes * 60,
                                             phase=getattr(self.scene, "phase", ""), occupied=room.present > 0)
         if following:
             studio.open_scene(following)
+
+    # -- choosing games, and whose turn it is ---------------------------------------
+    def _choose(self, dt, now):
+        """Obey the menu and the way out on the picture."""
+        studio, scene, way_out = self.studio, self.scene, self.way_out
+        if scene.id != studio.scene_id:
+            return
+        if scene.id == MENU and scene.chosen is not None:
+            (name, mode), scene.chosen = scene.chosen, None
+            studio.turns.chosen(now)
+            if mode:
+                studio.apply({"play_mode": mode})
+            studio.open_scene(name)
+        elif self._has_way_out():
+            if way_out.update(dt, self.room, getattr(scene, "phase", "") in ("wait", "over")):
+                self.sound.play("flip")
+                studio.turns.left()
+                studio.open_scene(MENU)
+        else:
+            way_out.reset()
+        if not way_out.asking and self.callout.update(dt, self.room, studio.turns.called(now), studio.touch_menu and not self.room.problem):
+            studio.turns.answer(now)
+
+    def _has_way_out(self):
+        studio = self.studio
+        return studio.touch_menu and not studio.minimal_hud and not studio.paused and self.scene.category != "setup" and not self.room.problem
+
+    def _turns(self, now):
+        studio, scene, room = self.studio, self.scene, self.room
+        if scene.id != studio.scene_id:
+            return  # it is on its way out and says nothing about the next turn
+        if not room.news:
+            return
+        phase, menu, limit = getattr(scene, "phase", None), scene.id == MENU, studio.turn_minutes * 60
+        seen = room.present > 0 and room.absent < 1.5 and not studio.paused and not menu
+        if seen and phase == "play":
+            studio.turns.playing(now)
+        patience = PATIENCE_BLIND if room.problem and not menu else PATIENCE_MENU if menu else PATIENCE_SCENE if phase is None else PATIENCE_GAME
+        pause = studio.paused or phase in (None, "wait") or phase == "over" and scene.phase_age > RESULT
+        news = studio.turns.update(now, seen=seen, pause=pause, limit=limit, patience=patience)
+        if news:
+            studio.open_scene(MENU)
+        if news == NEXT:
+            self.sound.play("chime_4")
+        left = None if menu else studio.turns.ending(now, limit)
+        if left is not None and left < 15 and phase is None:
+            called = studio.turns.called(now)
+            if called:
+                studio.set_toast(f"{animal(called[0])} plays in {max(1, round(left))}", seconds=0.5)
 
     # -- people -------------------------------------------------------------------
     def _look(self, dt, now):
@@ -153,6 +212,8 @@ class Show:
             stamp = studio.last_tracking_ts
             room.view_mode, room.players = studio.view_mode, 2 if studio.play_mode == "2p" else 1
             room.mirror_alpha = studio.mirror_alpha / 100
+            room.touch, room.code = studio.touch_menu, studio.menu_code and studio.phones != "host"
+            room.invited = studio.turns.invited
             if now - studio.latest_cam_ts > CAMERA_LOST:
                 problem = "No picture from the camera. Check its cable."
             elif mirror:
@@ -160,7 +221,7 @@ class Show:
             elif studio.homography is None:
                 problem = "The camera is not calibrated yet. Start the calibration in the controls."
             elif not studio.aligned:
-                problem = "The camera has moved. Aim it at the whole picture and calibrate again."
+                problem = "The camera has moved, or the light has changed a lot. Calibrate again."
             else:
                 problem = ""
             # The camera needs a moment after the start.
@@ -190,7 +251,9 @@ class Show:
         if studio.clear_canvas_req:
             studio.clear_canvas_req = False
             scene.clear()
-        step = 0.0 if studio.paused else dt * studio.game_speed
+        self._choose(dt, now)
+        self._turns(now)
+        step = 0.0 if studio.paused or self.way_out.asking else dt * studio.game_speed
         room.advance(step)
         scene.advance(step, room)
         studio.score, studio.best, studio.phase = scene.score, scene.best, getattr(scene, "phase", "")
@@ -202,6 +265,10 @@ class Show:
             gfx.draw_alignment_grid(room.blobs)
         if studio.paused:
             self.messages.paused()
+        elif self._has_way_out():
+            self.way_out.draw()
+        if not self.way_out.asking:
+            self.callout.draw()
         if self.curtain > 0:
             self.messages.curtain("", scene.accent, self.curtain)
         if studio.show_qr_overlay:
@@ -236,6 +303,8 @@ def main(arguments=None):
     vision.start()
     Telemetry(studio).start()
     server = start_studio_server(studio, catalog(), auth, vision=vision, categories=CATEGORIES, port=options.port)
+    if studio.touch_menu and not studio.autoplay:
+        studio.open_scene(MENU)
     show = Show(studio, gfx, sound)
 
     clock, pace = pygame.time.Clock(), Pace()
@@ -249,8 +318,8 @@ def main(arguments=None):
         now = time.monotonic()
         gfx.pump_events(studio)
         if studio.calib_request:
-            studio.calib_request = False
-            calibration.run(gfx, studio)
+            wanted, studio.calib_request = studio.calib_request, ""
+            calibration.run(gfx, studio, light_only=wanted == "light")
             show.quiet_until = time.monotonic() + SETTLE
             continue
         awake = show.frame(dt, now)

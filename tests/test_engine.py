@@ -5,10 +5,10 @@ import gc
 import numpy as np
 import pytest
 
-from motion_studio.engine import gl as G
-from motion_studio.engine.render import READ_H, READ_W, Texture
-from motion_studio.gfx import ASSETS_DIR
-from motion_studio.overlays import ConnectCard, Messages
+from motion_games.engine import gl as G
+from motion_games.engine.render import READ_H, READ_W, Texture
+from motion_games.gfx import ASSETS_DIR
+from motion_games.overlays import ConnectCard, Messages
 
 
 @pytest.fixture(autouse=True)

@@ -15,15 +15,16 @@ os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
 from PIL import Image
 
-from motion_studio.gfx import ASSETS_DIR, GfxEngine
-from motion_studio.scenes import SCENES
-from motion_studio.simulation import players
-from motion_studio.stage import Room
+from motion_games.gfx import ASSETS_DIR, GfxEngine
+from motion_games.scenes import SCENES
+from motion_games.simulation import players
+from motion_games.stage import Room
 
 SIZE = 480, 270
+SCREENSHOTS = ASSETS_DIR.parent.parent / "docs" / "screenshots"
 RATE = 60
 # The most telling moment, in seconds.
-MOMENTS = {"safari": 8.6, "planet_earth": 9.0, "world_explorer": 7.0, "map_quest": 9.0, "bowling": 11.0, "thin_ice": 7.0, "frosty_window": 7.0, "picnic_patrol": 20.0, "light_trails": 42.0, "robot_boxing": 7.6}
+MOMENTS = {"menu": 0.9, "safari": 8.6, "planet_earth": 9.0, "world_explorer": 7.0, "map_quest": 9.0, "bowling": 11.0, "thin_ice": 7.0, "frosty_window": 7.0, "picnic_patrol": 20.0, "light_trails": 42.0, "robot_boxing": 7.6}
 AGAINST_THE_COMPUTER = ("soccer",)
 
 
@@ -55,7 +56,7 @@ def main():
     names = [name for name in sys.argv[1:] if name != "--large"]
     large = len(names) < len(sys.argv) - 1
     gfx = GfxEngine(hidden=True, vsync=False)
-    folder = ASSETS_DIR.parent.parent / "docs" / "screenshots" if large else ASSETS_DIR / "cards"
+    folder = SCREENSHOTS if large else ASSETS_DIR / "cards"
     folder.mkdir(parents=True, exist_ok=True)
     for name in names or SCENES:
         started = time.monotonic()

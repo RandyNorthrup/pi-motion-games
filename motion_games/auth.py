@@ -20,7 +20,7 @@ import secrets
 import threading
 import time
 
-AUTH_FILE = Path.home() / ".motion_studio_auth.json"
+AUTH_FILE = Path.home() / ".motion_games_auth.json"
 WIFI_META_FILE = Path("/etc/motion_studio/wifi.json")
 LOCAL_WIFI_META_FILE = Path.home() / ".motion_studio_wifi.json"
 
@@ -59,7 +59,7 @@ def generate_readable_password() -> str:
 def load_wifi_info() -> dict:
     """Read active Wi-Fi AP SSID, passphrase, and portal URL from system or user metadata."""
     default = {
-        "ssid": os.environ.get("MS_WIFI_SSID", "MotionStudio"),
+        "ssid": os.environ.get("MS_WIFI_SSID", "MotionGames"),
         "password": os.environ.get("MS_WIFI_PASS", ""),
         "portal_url": os.environ.get("MS_PORTAL_URL", "http://192.168.4.1"),
         "eth_url": "http://192.168.88.2:8080",

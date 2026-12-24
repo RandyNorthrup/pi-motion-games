@@ -4,8 +4,8 @@
 
 ```bash
 pip install -r requirements-dev.txt
-ruff check motion_studio scripts tests
-bandit -r motion_studio -c pyproject.toml -ll
+ruff check motion_games scripts tests
+bandit -r motion_games -c pyproject.toml -ll
 python -m pytest
 ```
 
@@ -13,7 +13,7 @@ CI runs the same. The tests draw every scene with the real renderer in a hidden 
 
 ## Adding a scene
 
-1. Write a subclass of `Scene`, or of `Game` for something with rounds and a score, in the fitting module under `motion_studio/scenes/`, and add it to `SCENES` at the end of that module. The controls, the program and the tests pick it up from there. [`stage.py`](motion_studio/stage.py) explains what a scene can fill in.
+1. Write a subclass of `Scene`, or of `Game` for something with rounds and a score, in the fitting module under `motion_games/scenes/`, and add it to `SCENES` at the end of that module. The controls, the program and the tests pick it up from there. [`stage.py`](motion_games/stage.py) explains what a scene can fill in.
 2. Ask `room.field` who is where. `room.blobs` holds single contacts with a velocity.
 3. Put a 1280 × 720 backdrop into `assets/bg` and sprites into a sheet with [`scripts/build_art.py`](scripts/build_art.py).
 4. Run `python scripts/capture_cards.py <scene>` to take its picture for the controls.
@@ -27,4 +27,4 @@ A Raspberry Pi 3 has about 16 ms for each frame, on one slow core and a small gr
 - The field only changes when the camera delivers, about every second frame. Sample it when `room.news` is true and remember the result.
 - Things that lie still can be drawn once with `ren.keep(paint)` and shown again with `ren.repeat(kept)`. If they cover much of the screen, paint them onto an offscreen backdrop, as Magic Garden does.
 - Spread other expensive work over several frames.
-- Try it on the device: `python3 -m motion_studio.app --demo 2` there shows simulated players. The controls display the frame rate. With a camera there is a little less time for each frame, so test that as well.
+- Try it on the device: `python3 -m motion_games.app --demo 2` there shows simulated players. The controls display the frame rate. With a camera there is a little less time for each frame, so test that as well.

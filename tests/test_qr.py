@@ -3,15 +3,15 @@
 import cv2
 import numpy as np
 
-from motion_studio.qr_util import build_wifi_qr_payload, make_qr_matrix, make_qr_png
+from motion_games.qr_util import build_wifi_qr_payload, make_qr_matrix, make_qr_png
 
 
 def test_wifi_payload_escapes_special_characters():
-    assert build_wifi_qr_payload("MotionStudio", "PASS;123:ABC") == r"WIFI:T:WPA;S:MotionStudio;P:PASS\;123\:ABC;;"
+    assert build_wifi_qr_payload("MotionGames", "PASS;123:ABC") == r"WIFI:T:WPA;S:MotionGames;P:PASS\;123\:ABC;;"
 
 
 def test_code_is_square_and_can_be_read_back():
-    payload = build_wifi_qr_payload("MotionStudio", "example-password")
+    payload = build_wifi_qr_payload("MotionGames", "example-password")
     modules = make_qr_matrix(payload)
     assert modules.ndim == 2 and modules.shape[0] == modules.shape[1] >= 21
     png = make_qr_png(payload, 280)

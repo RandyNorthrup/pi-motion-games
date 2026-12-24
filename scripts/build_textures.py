@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 SIZE = 256
-OUT = Path(__file__).resolve().parent.parent / "motion_studio" / "assets" / "noise.png"
+OUT = Path(__file__).resolve().parent.parent / "motion_games" / "assets" / "noise.png"
 
 
 def clouds(rng, slope):

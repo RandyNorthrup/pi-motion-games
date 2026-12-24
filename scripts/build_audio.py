@@ -15,7 +15,7 @@ import numpy as np
 from scipy import signal
 
 RATE = 44100
-OUT = Path(__file__).resolve().parent.parent / "motion_studio" / "assets" / "audio"
+OUT = Path(__file__).resolve().parent.parent / "motion_games" / "assets" / "audio"
 rng = np.random.default_rng(21)
 NAMES = {name: i for i, name in enumerate(("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"))}
 

@@ -7,6 +7,7 @@ import time
 
 from . import calibration, config
 from .engine.field import Field
+from .turns import Turns
 from .vision import discover_cameras
 
 
@@ -86,7 +87,6 @@ SETTINGS = {
     "volume": Number(80, 0, 100, guest=True),
     # Picture and camera.
     "view_mode": Choice("wall", ("wall", "floor", "mirror")),
-    "cam_exposure": Choice("auto", ("auto", "monitor")),
     "floor_rotate_180": Switch(False),
     "flip_h": Switch(True),
     "mirror_alpha": Number(38, 12, 100),
@@ -99,6 +99,11 @@ SETTINGS = {
     "minimal_hud": Switch(False),
     "show_grid": Switch(False, keep=False),
     "show_qr_overlay": Switch(False, keep=False),
+    # Choosing games.
+    "touch_menu": Switch(True),
+    "menu_code": Switch(True),
+    "phones": Choice("turns", ("turns", "everyone", "host")),
+    "turn_minutes": Number(5, 1, 30),
     # Program.
     "autoplay": Switch(False),
     "autoplay_minutes": Number(5, 1, 120),
@@ -133,17 +138,14 @@ class Studio:
         self.setup_complete = bool(saved.get("setup_complete", False))
         self._dirty = False
 
-        # Cameras: keep the saved ones while they are plugged in.
         self.detected_cameras = discover_cameras()
-        ids = [c["id"] for c in self.detected_cameras]
-        first, second = (ids + [""])[0], ids[1] if len(ids) > 1 else (ids + [""])[0]
-        self.screen_cam_id = saved.get("screen_cam_id") if saved.get("screen_cam_id") in ids else first
-        self.player_cam_id = saved.get("player_cam_id") if saved.get("player_cam_id") in ids else second
+        self._chosen_cameras = saved.get("screen_cam_id") or "", saved.get("player_cam_id") or ""  # they may be unplugged for a while
+        self._assign()
         self.active_cam_id = self.screen_cam_id
-
-        self.homography, self.cam_quad, self.calib_status = calibration.saved(self.view_mode)
-        self.calibrating = self.calib_request = False
+        self._load_calibration()
+        self.calibrating, self.calib_request = False, ""  # asks for "all", or only for the "light"
         self.reset_scene_req = self.clear_canvas_req = False
+        self.turns = Turns()
 
         # Written by the vision process.
         self.latest_cam_bgr = self.latest_mirror_rgb = self.latest_field = None
@@ -188,11 +190,21 @@ class Studio:
 
     def _view_changed(self):
         with self.lock:
-            if self.view_mode == "mirror":
-                self.calib_status = "The mirror view needs no calibration"
-            else:
-                self.homography, self.cam_quad, self.calib_status = calibration.saved(self.view_mode)
+            self._load_calibration()
         self.set_toast(f"{VIEW_NAMES[self.view_mode]} view")
+
+    def _load_calibration(self):
+        if self.view_mode == "mirror":
+            self.calibrated(None, None, "The mirror view needs no calibration")
+        else:
+            plugged_in = [c["id"] for c in self.detected_cameras]
+            self.calibrated(*calibration.saved(self.view_mode, self.screen_cam_id, plugged_in))
+
+    def calibrated(self, transform, corners, status, light=None):
+        """Use a calibration, or none, from now on."""
+        with self.lock:
+            self.homography, self.cam_quad, self.calib_status, self.light = transform, corners, status, light
+            self.exposure = None if light is None else light.exposure
 
     def open_scene(self, scene_id):
         if scene_id not in self.scene_ids:
@@ -203,16 +215,47 @@ class Studio:
             self.paused = False
         return True
 
-    def assign_cameras(self, screen=None, player=None, swap=False):
+    # -- cameras ------------------------------------------------------------------
+    def _assign(self):
+        """Give the cameras their jobs: one sees the picture, the other the players. A single one does both."""
+        ids = [c["id"] for c in self.detected_cameras]
+        screen, player = self._chosen_cameras
+        if screen not in ids:
+            # Another one takes its place, but not the one that looks at the players: it would see no picture.
+            screen = next((i for i in ids if i != player), screen or (ids + [""])[0])
+        if player not in ids or player == screen:
+            player = next((i for i in ids if i != screen), screen)
+        self.screen_cam_id, self.player_cam_id = screen, player
+
+    def assign_cameras(self, screen=None, player=None):
+        """Remember which camera sees the picture, and which one the players."""
         known = {c["id"] for c in self.detected_cameras}
         with self.lock:
-            if swap:
-                self.screen_cam_id, self.player_cam_id = self.player_cam_id, self.screen_cam_id
-            if screen in known:
-                self.screen_cam_id = screen
-            if player in known:
-                self.player_cam_id = player
+            before = self.screen_cam_id, self.player_cam_id
+            screen, player = (new if new in known else old for new, old in zip((screen, player), before, strict=True))
+            if screen == player:
+                # Whoever takes over the job of the other camera leaves it the own one.
+                screen, player = (screen, before[0]) if screen != before[0] else (before[1], player)
+            self._chosen_cameras = screen, player
+            self._assign()
+            self._load_calibration()
             config.update(screen_cam_id=self.screen_cam_id, player_cam_id=self.player_cam_id)
+
+    def look_for_cameras(self):
+        """Notice cameras that come and go."""
+        found = discover_cameras()
+        with self.lock:
+            old = {c["id"] for c in self.detected_cameras}
+            if old == {c["id"] for c in found}:
+                return
+            self.detected_cameras = found
+            before = self.screen_cam_id
+            self._assign()
+            if self.screen_cam_id != before:
+                self._load_calibration()
+        for camera in found:
+            if camera["id"] not in old:
+                self.set_toast(f"New camera: {camera['label']}", "good")
 
     def record_best(self, scene_id, points):
         with self.lock:
@@ -242,11 +285,12 @@ class Studio:
         return None if self.clock_shift is None else int((time.monotonic() + self.clock_shift) // 60) % 1440
 
     # -- reports ------------------------------------------------------------------
-    def status(self, admin):
+    def status(self, admin, phone=""):
+        turn = self.turns.report(phone, self.turn_minutes * 60) | {"rule": self.phones}
         with self.lock:
             report = {
                 "scene": self.scene_id, "score": self.score, "best": self.best, "phase": self.phase, "asleep": self.asleep,
-                "view_mode": self.view_mode, "setup_complete": self.setup_complete, "problem": self.problem,
+                "view_mode": self.view_mode, "setup_complete": self.setup_complete, "problem": self.problem, "turn": turn,
                 **{name: getattr(self, name) for name, setting in SETTINGS.items() if setting.guest or admin},
             }
             if admin:
@@ -255,7 +299,8 @@ class Studio:
                     "calib_status": self.calib_status, "calibrated": self.homography is not None, "calibrating": self.calibrating,
                     "cam_fps": round(self.cam_fps, 1), "game_fps": round(self.game_fps, 1), "blobs": len(self.latest_blobs),
                     "temp": self.temp_str, "power_ok": self.power_ok, "screen_cam_id": self.screen_cam_id,
-                    "player_cam_id": self.player_cam_id, "active_cam_id": self.active_cam_id, "cameras": len(self.detected_cameras),
+                    "player_cam_id": self.player_cam_id, "active_cam_id": self.active_cam_id,
+                    "cameras": [{"id": c["id"], "label": c["label"]} for c in self.detected_cameras],
                     "clock": None if minute is None else f"{minute // 60:02d}:{minute % 60:02d}",
                 }
         return report

@@ -5,11 +5,11 @@ import math
 import numpy as np
 import pytest
 
-from motion_studio.scenes import SCENES
-from motion_studio.scenes.sports import score_card
-from motion_studio.simulation import MASK_H, MASK_W
-from motion_studio.stage import H, Room, W
-from motion_studio.vision import FLOW_H, FLOW_W, MotionBlob
+from motion_games.scenes import SCENES
+from motion_games.scenes.sports import score_card
+from motion_games.simulation import MASK_H, MASK_W
+from motion_games.stage import H, Room, W
+from motion_games.vision import FLOW_H, FLOW_W, MotionBlob
 
 STEP = 1 / 30
 

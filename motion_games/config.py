@@ -8,7 +8,7 @@ import threading
 
 log = logging.getLogger(__name__)
 
-CONFIG_FILE = Path.home() / ".motion_studio_config.json"
+CONFIG_FILE = Path.home() / ".motion_games_config.json"
 _lock = threading.RLock()
 
 

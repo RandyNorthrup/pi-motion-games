@@ -1,6 +1,6 @@
 """Security & Cryptography tests for AuthManager (scrypt, signed sessions, CSRF, rate limiting)."""
 
-from motion_studio.auth import AuthManager, RATE_LIMIT_MAX_FAILS
+from motion_games.auth import AuthManager, RATE_LIMIT_MAX_FAILS
 
 
 def test_first_boot_generates_strong_password_and_hashes_it(tmp_path):

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Set up the hotspot of the studio with its captive portal, and the service that starts the studio.
+# The hotspot keeps the names it had in Motion Studio, so that both programs can share a Raspberry Pi.
 # Safe to run again: it keeps the Wi-Fi password. The wired network stays as it is.
 # Usage: sudo scripts/setup_pi_ap.sh      (MS_WIFI_SSID, MS_WIFI_PASS and MS_USER are optional)
 set -euo pipefail
@@ -9,7 +10,7 @@ WIFI_JSON=/etc/motion_studio/wifi.json
 saved() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' "$WIFI_JSON" "$1" 2>/dev/null || true; }
 
 SSID="${MS_WIFI_SSID:-$(saved ssid)}"
-SSID="${SSID:-MotionStudio}"
+SSID="${SSID:-MotionGames}"
 PASS="${MS_WIFI_PASS:-$(saved password)}"
 if [[ -z "$PASS" ]]; then
   PASS="$(python3 -c 'import secrets; a="ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; print("".join(secrets.choice(a) for _ in range(10)))')"
@@ -65,6 +66,8 @@ wpa=2
 wpa_passphrase=${PASS}
 wpa_key_mgmt=WPA-PSK
 rsn_pairwise=CCMP
+# Phones reach the studio, but not each other.
+ap_isolate=1
 EOF
 chmod 600 /etc/hostapd/hostapd.conf
 # hostapd ends without an error when Wi-Fi is blocked, so it has to be started again in any case.
@@ -85,7 +88,8 @@ echo "[4/7] Writing dnsmasq DHCP + Captive Portal DNS hijack on ${AP_IF} ONLY...
 cat >/etc/dnsmasq.d/motion-studio-captive.conf <<EOF
 interface=${AP_IF}
 bind-interfaces
-dhcp-range=192.168.4.20,192.168.4.120,255.255.255.0,12h
+# Short leases: the addresses of visitors who have left are soon free for the next ones.
+dhcp-range=192.168.4.10,192.168.4.250,255.255.255.0,2h
 dhcp-option=3,${AP_IP}
 dhcp-option=6,${AP_IP}
 # Captive Portal RFC 8910 DHCP option 114 (modern iOS/Android instant portal launch!)
@@ -127,14 +131,21 @@ fi
 echo "[7/7] Installing and starting the services..."
 # Run the studio from the folder of this script, or else from the home folder.
 FOLDER="$(dirname "$HERE")"
-[[ -f "$FOLDER/motion_studio/app.py" ]] || FOLDER="$(getent passwd "$STUDIO_USER" | cut -d: -f6)"
-sed "s|@USER@|${STUDIO_USER}|g; s|@FOLDER@|${FOLDER}|g" "$HERE/motion-studio.service" >/etc/systemd/system/motion-studio.service
+[[ -f "$FOLDER/motion_games/app.py" ]] || FOLDER="$(getent passwd "$STUDIO_USER" | cut -d: -f6)"
+sed "s|@USER@|${STUDIO_USER}|g; s|@FOLDER@|${FOLDER}|g" "$HERE/motion-games.service" >/etc/systemd/system/motion-games.service
+# Whoever comes from Motion Studio 3, where the games used to be, keeps settings, calibration and passwords.
+HOME_FOLDER="$(getent passwd "$STUDIO_USER" | cut -d: -f6)"
+for kind in config auth; do
+  old="$HOME_FOLDER/.motion_studio_$kind.json" new="$HOME_FOLDER/.motion_games_$kind.json"
+  if [[ -f "$old" && ! -e "$new" ]]; then cp -p "$old" "$new"; fi
+done
+systemctl disable motion-studio 2>/dev/null || true
 systemctl daemon-reload
 systemctl unmask hostapd 2>/dev/null || true
-systemctl enable motion-studio-ap-net hostapd dnsmasq motion-studio
+systemctl enable motion-studio-ap-net hostapd dnsmasq motion-games
 systemctl restart motion-studio-ap-net
 systemctl restart hostapd
 systemctl restart dnsmasq
-systemctl restart motion-studio
+systemctl restart motion-games
 
 echo "AP_READY SSID=${SSID} IP=${AP_IP}"

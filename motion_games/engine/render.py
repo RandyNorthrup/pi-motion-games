@@ -284,16 +284,20 @@ class Renderer:
         self._target(None)
 
     # -- state ---------------------------------------------------------------
+    def _compile(self, *source):
+        self._program = None                   # compiling a shader also selects it
+        return Shader(self.gl, *source)
+
     def shader(self, fragment):
         """Compile a full-screen effect. It receives ``uv`` with v down, and t0..t3."""
         if fragment not in self._effects:
-            self._effects[fragment] = Shader(self.gl, _FULL_VS, fragment, ("a_pos",))
+            self._effects[fragment] = self._compile(_FULL_VS, fragment, ("a_pos",))
         return self._effects[fragment]
 
     def globe_shader(self, fragment):
         """Compile a globe effect. It receives ``uv``, the view-space ``normal``, and t0..t3."""
         if fragment not in self._effects:
-            self._effects[fragment] = Shader(self.gl, _GLOBE_VS, fragment, ("a_pos", "a_uv"))
+            self._effects[fragment] = self._compile(_GLOBE_VS, fragment, ("a_pos", "a_uv"))
         return self._effects[fragment]
 
     def bind(self, unit, name):

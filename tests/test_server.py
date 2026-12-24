@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from motion_studio.app import catalog
-from motion_studio.auth import AuthManager
-from motion_studio.web import server as web
+from motion_games.app import catalog
+from motion_games.auth import AuthManager
+from motion_games.web import server as web
 
 APPLE = "/hotspot-detect.html"
 
@@ -16,11 +16,11 @@ APPLE = "/hotspot-detect.html"
 class Phone:
     """A browser: keeps its cookie and its token."""
 
-    def __init__(self, port):
-        self.port, self.cookie, self.token = port, "", ""
+    def __init__(self, port, address="127.0.0.1"):
+        self.port, self.address, self.cookie, self.token = port, address, "", ""
 
     def ask(self, method, path, data=None, host="127.0.0.1", **headers):
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5, source_address=(self.address, 0))
         if self.cookie:
             headers["Cookie"] = self.cookie
         if self.token:
@@ -53,11 +53,11 @@ def auth(tmp_path):
 
 @pytest.fixture()
 def phone(studio, auth, monkeypatch):
-    """Opens a new phone, not signed in."""
+    """Opens a new phone, not signed in. Another address makes it a different one."""
     monkeypatch.setattr(web, "load_wifi_info", lambda: {
         "ssid": "TestNet", "password": "example-password", "portal_url": "http://192.168.4.1", "eth_url": "http://192.168.88.2:8080", "ap_enabled": True})
     running = web.start_studio_server(studio, catalog(), auth, port=0, host="127.0.0.1")
-    yield lambda: Phone(running.server_port)
+    yield lambda *address: Phone(running.server_port, *address)
     running.shutdown()
     running.server_close()
 
@@ -81,7 +81,7 @@ def test_a_phone_that_joins_the_wifi_is_led_to_the_controls(phone, probe):
 
 def test_any_unknown_address_leads_to_the_controls(phone):
     assert phone().get("/news/today", host="www.example.com").code == 302
-    for own in ("192.168.4.1", "192.168.88.2:8080", "motionstudio.local", "localhost:8080"):
+    for own in ("192.168.4.1", "192.168.88.2:8080", "motiongames.local", "localhost:8080"):
         assert phone().get("/", host=own).code == 200
 
 
@@ -119,9 +119,9 @@ def test_a_guest_can_play(guest, studio):
 
 
 def test_the_admin_can_set_everything_up(admin, studio, auth):
-    assert admin.post("/api/config", {"view_mode": "floor", "threshold": 32, "cam_exposure": "monitor", "playlist": ["soccer"]}).code == 200
-    assert (studio.view_mode, studio.threshold, studio.cam_exposure, studio.playlist) == ("floor", 32, "monitor", ("soccer",))
-    assert admin.post("/api/calibrate").code == 200 and studio.calib_request
+    assert admin.post("/api/config", {"view_mode": "floor", "threshold": 32, "playlist": ["soccer"]}).code == 200
+    assert (studio.view_mode, studio.threshold, studio.playlist) == ("floor", 32, ("soccer",))
+    assert admin.post("/api/calibrate").code == 200 and studio.calib_request == "all"
     assert admin.post("/api/manual_quad", {"points": "nothing"}).code == 400
     assert admin.post("/api/manual_quad", {"points": [[20, 20], [300, 20], [300, 220], [20, 220]]}).code == 200
     assert studio.homography is not None
@@ -197,3 +197,101 @@ def test_nothing_else_is_served(phone, path):
 @pytest.mark.parametrize("body", [b"", b"{", b"[1, 2]", b"\xff\xfe", b"null", b'{"volume": Infinity}'])
 def test_broken_requests_get_an_answer(guest, body):
     assert guest.post("/api/play", body).code in (200, 400)
+
+
+# -- taking turns -------------------------------------------------------------------------------
+@pytest.fixture()
+def other(phone):
+    return phone("127.0.0.2").sign_in(role="player")
+
+
+def test_nobody_else_can_touch_a_running_game(guest, other, studio):
+    assert guest.post("/api/play", {"scene": "soccer"}).code == 200
+    for meddling in ({"scene": "bowling"}, {"reset_scene": True}, {"clear_canvas": True}, {"paused": True}, {"volume": 0}, {"game_speed": 0.5}):
+        assert other.post("/api/play", meddling).code == 409
+    assert other.post("/api/turn", {"action": "stop"}).code == 409
+    assert studio.scene_id == "soccer" and not studio.reset_scene_req and not studio.clear_canvas_req and not studio.paused and studio.volume == 80
+    assert guest.post("/api/play", {"paused": True}).code == 200 and studio.paused
+
+
+def test_signing_in_again_gives_no_second_place_and_no_other_identity(phone, guest, other, studio):
+    guest.post("/api/play", {"scene": "soccer"})
+    assert other.get("/api/status").json["turn"]["place"] is None
+    for _ in range(3):
+        other.sign_in(role="player")
+        assert other.post("/api/turn", {"action": "ask"}).code == 200
+    assert other.get("/api/status").json["turn"] | {"place": 0, "waiting": 1} == other.get("/api/status").json["turn"]
+    # The window after joining and the browser of the same phone have different cookies.
+    assert phone().sign_in(role="player").post("/api/play", {"scene": "bowling"}).code == 200 and studio.scene_id == "bowling"
+    assert other.post("/api/turn", {"action": "leave"}).code == 200 and studio.turns.line == []
+
+
+def test_stop_leads_to_the_menu_and_frees_the_remote(guest, other, studio):
+    guest.post("/api/play", {"scene": "soccer"})
+    assert guest.post("/api/turn", {"action": "stop"}).code == 200 and studio.scene_id == "menu"
+    assert other.get("/api/status").json["turn"]["free"]
+    assert other.post("/api/play", {"scene": "bowling"}).code == 200
+    assert guest.post("/api/play", {"scene": "soccer"}).code == 409
+
+
+def test_the_admin_can_always_step_in(guest, other, admin, studio):
+    other.post("/api/play", {"scene": "soccer"})
+    assert admin.post("/api/config", {"volume": 30}).code == 200
+    assert other.get("/api/status").json["turn"]["yours"], "settings do not take the remote away"
+    assert admin.post("/api/config", {"scene": "bowling"}).code == 200 and studio.scene_id == "bowling"
+    turn = other.get("/api/status").json["turn"]
+    assert not turn["yours"] and turn["by"] == "host" and other.post("/api/play", {"scene": "soccer"}).code == 409
+    assert admin.post("/api/turn", {"action": "stop"}).code == 200 and studio.scene_id == "menu"
+
+
+def test_the_admin_decides_who_may_use_a_phone(guest, other, admin, studio):
+    guest.post("/api/play", {"scene": "soccer"})
+    admin.post("/api/config", {"phones": "everyone"})
+    assert other.post("/api/play", {"scene": "bowling"}).code == 200
+    admin.post("/api/config", {"phones": "host"})
+    assert other.post("/api/play", {"scene": "soccer"}).code == 403 and other.post("/api/turn", {"action": "stop"}).code == 403
+    other.post("/api/turn", {"action": "ask"})
+    assert studio.scene_id == "bowling" and studio.turns.line == []
+    assert guest.post("/api/play", {"phones": "everyone"}).code in (400, 403) and studio.phones == "host"
+
+
+def test_guests_open_no_setup_pictures(guest, admin, studio):
+    assert guest.post("/api/play", {"scene": "camera_check"}).code == 403 and studio.scene_id != "camera_check"
+    assert guest.post("/api/play", {"scene": "menu"}).code == 200
+    assert guest.post("/api/turn", {"action": "dance"}).code == 400 and guest.post("/api/turn").code == 400
+    assert admin.post("/api/config", {"scene": "camera_check"}).code == 200 and studio.scene_id == "camera_check"
+
+
+def test_one_phone_cannot_use_up_the_studio(phone, guest, other):
+    """It opens connections and keeps them. Everybody else still gets through."""
+    greedy = []
+    try:
+        for _ in range(web.CONNECTIONS + 10):
+            connection = http.client.HTTPConnection("127.0.0.1", guest.port, timeout=5)
+            connection.connect()
+            greedy.append(connection)
+        refused = 0
+        for connection in greedy[-5:]:
+            try:
+                connection.request("GET", "/api/auth/me")
+                connection.getresponse().read()
+            except (OSError, http.client.HTTPException):
+                refused += 1
+        assert refused == 5
+        assert other.get("/api/status").code == 200
+    finally:
+        for connection in greedy:
+            connection.close()
+
+
+def test_a_phone_that_asks_without_end_is_slowed_down(monkeypatch, guest, other):
+    naps = []
+    monkeypatch.setattr(web.time, "sleep", naps.append)
+    monkeypatch.setattr(web, "PER_SECOND", 0.001)
+    monkeypatch.setattr(web, "BURST", 20)
+    for _ in range(25):
+        guest.get("/api/status")
+    assert naps, "after the burst every answer takes its time"
+    count = len(naps)
+    other.get("/api/status")
+    assert len(naps) == count

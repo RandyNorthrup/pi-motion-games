@@ -11,10 +11,10 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from motion_studio.app import catalog
-from motion_studio.gfx import ASSETS_DIR
-from motion_studio.letters import plain
-from motion_studio.scenes import CATEGORIES, SCENES
+from motion_games.app import catalog
+from motion_games.gfx import ASSETS_DIR
+from motion_games.letters import plain
+from motion_games.scenes import CATEGORIES, SCENES
 
 PACKAGE = ASSETS_DIR.parent
 SOURCES = "\n".join(path.read_text(encoding="utf-8") for path in PACKAGE.rglob("*.py"))
@@ -78,7 +78,7 @@ def test_letters_cover_everything_that_scenes_say():
 
 
 def test_everything_needed_at_run_time_is_packaged():
-    patterns = tomllib.loads((PACKAGE.parent / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"]["package-data"]["motion_studio"]
+    patterns = tomllib.loads((PACKAGE.parent / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"]["package-data"]["motion_games"]
     files = [path.relative_to(PACKAGE).as_posix() for folder in ("assets", "web") for path in (PACKAGE / folder).rglob("*")
              if path.is_file() and path.suffix not in (".py", ".pyc")]
     assert not [file for file in files if not any(fnmatch(file, pattern) for pattern in patterns)]

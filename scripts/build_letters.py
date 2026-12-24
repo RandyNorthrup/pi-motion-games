@@ -15,7 +15,7 @@ import numpy as np
 from PIL import Image
 import pygame
 
-FONTS = Path(__file__).resolve().parent.parent / "motion_studio" / "assets" / "fonts"
+FONTS = Path(__file__).resolve().parent.parent / "motion_games" / "assets" / "fonts"
 SIZES = 28, 36, 48, 68, 100
 CHARACTERS = "".join(map(chr, range(32, 127))) + "°»×–—’éèêëáàâãäåÅçíîïñóôöõøúûüÉÖÜßæ"
 WIDE = 2048

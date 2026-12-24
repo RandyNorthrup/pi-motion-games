@@ -3,10 +3,10 @@
 import numpy as np
 import pytest
 
-from motion_studio.gfx import ASSETS_DIR
-from motion_studio.scenes import SCENES
-from motion_studio.simulation import players
-from motion_studio.stage import Game, Room, STAR, HEART
+from motion_games.gfx import ASSETS_DIR
+from motion_games.scenes import SCENES
+from motion_games.simulation import players
+from motion_games.stage import Game, Room, STAR, HEART
 
 STEP = 1 / 30
 # Look at the picture before adding it here. "any" is for things that look the same from everywhere, and for flat maps.

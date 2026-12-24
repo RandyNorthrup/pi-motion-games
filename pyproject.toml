@@ -3,8 +3,8 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "pi-motion-studio"
-version = "3.0.0"
+name = "pi-motion-games"
+version = "3.1.0"
 description = "Interactive floor and wall projections for the Raspberry Pi: 30 games and worlds that react to people, tracked with a webcam and controlled from a phone"
 readme = "README.md"
 license = { text = "MIT" }
@@ -27,10 +27,10 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["motion_studio*"]
+include = ["motion_games*"]
 
 [tool.setuptools.package-data]
-motion_studio = [
+motion_games = [
     "assets/*.json", "assets/*.png", "assets/audio/*.ogg", "assets/bg/*.jpg", "assets/cards/*.jpg", "assets/fonts/*",
     "assets/sheets/*.png", "assets/world/*", "web/index.html", "web/portal.*",
 ]

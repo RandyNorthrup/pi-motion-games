@@ -15,7 +15,7 @@ import sys
 import cv2
 import numpy as np
 
-ASSETS = Path(__file__).resolve().parent.parent / "motion_studio" / "assets"
+ASSETS = Path(__file__).resolve().parent.parent / "motion_games" / "assets"
 SCREEN = (1280, 720)
 # name: (columns, rows, cell size, rows are motion cycles)
 SHEETS = {

@@ -17,7 +17,7 @@ def _escape_wifi(val: str) -> str:
 
 def build_wifi_qr_payload(ssid: str, password: str = "") -> str:
     """Return standard Android/iOS Wi-Fi QR code string."""
-    s = _escape_wifi(ssid or "MotionStudio")
+    s = _escape_wifi(ssid or "MotionGames")
     if password:
         p = _escape_wifi(password)
         return f"WIFI:T:WPA;S:{s};P:{p};;"

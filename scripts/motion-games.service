@@ -1,7 +1,9 @@
 # Installed by setup_pi_ap.sh, which fills in the user and the folder.
 [Unit]
-Description=Motion Studio, interactive projections for walls and floors
+Description=Motion Games, interactive projections for walls and floors
 After=sound.target motion-studio-ap-net.service
+# There is one projector: starting the games stops the light show, and the other way round.
+Conflicts=motion-studio.service
 
 [Service]
 Type=simple
@@ -10,7 +12,7 @@ SupplementaryGroups=video render input audio
 WorkingDirectory=@FOLDER@
 Environment=SDL_VIDEODRIVER=kmsdrm
 Environment=SDL_AUDIODRIVER=alsa
-ExecStart=/usr/bin/python3 -u -m motion_studio.app
+ExecStart=/usr/bin/python3 -u -m motion_games.app
 Restart=on-failure
 RestartSec=3
 

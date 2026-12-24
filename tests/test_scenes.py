@@ -5,12 +5,12 @@ import gc
 import numpy as np
 import pytest
 
-from motion_studio import letters
-from motion_studio.app import Show
-from motion_studio.gfx import ASSETS_DIR
-from motion_studio.scenes import SCENES
-from motion_studio.simulation import players
-from motion_studio.stage import Game, Room
+from motion_games import letters
+from motion_games.app import Show
+from motion_games.gfx import ASSETS_DIR
+from motion_games.scenes import SCENES
+from motion_games.simulation import players
+from motion_games.stage import Game, Room
 
 STEP = 1 / 30
 ROUNDS = [name for name, cls in SCENES.items() if issubclass(cls, Game)]
