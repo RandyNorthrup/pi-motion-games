@@ -3,11 +3,13 @@
 
 import argparse
 from collections import deque
+import contextlib
 import gc
 import logging
 import os
 from pathlib import Path
 import signal
+import socket
 import sys
 import threading
 import time
@@ -213,7 +215,7 @@ class Show:
             room.view_mode, room.players = studio.view_mode, 2 if studio.play_mode == "2p" else 1
             room.mirror_alpha = studio.mirror_alpha / 100
             room.touch, room.code = studio.touch_menu, studio.menu_code and studio.phones != "host"
-            room.invited = studio.turns.invited
+            room.invited, room.untouched = studio.turns.invited, now - studio.touched
             if now - studio.latest_cam_ts > CAMERA_LOST:
                 problem = "No picture from the camera. Check its cable."
             elif mirror:
@@ -277,6 +279,16 @@ class Show:
         return True
 
 
+def take_display():
+    """Pi Home shows a picture of its own while this program loads. Ask it for the display, and wait until that is free."""
+    number = os.environ.pop("PI_HOME_DISPLAY", "")
+    if number.isdecimal():
+        with contextlib.suppress(OSError), socket.socket(fileno=int(number)) as line:
+            line.settimeout(5)
+            line.send(b".")
+            line.recv(1)
+
+
 def main(arguments=None):
     parser = argparse.ArgumentParser(description="Interactive projections for walls and floors")
     parser.add_argument("--demo", type=int, metavar="PLAYERS", help="simulate players instead of using a camera")
@@ -296,6 +308,7 @@ def main(arguments=None):
     if auth.first_boot_admin_password:
         # Until the first sign-in this card is the only way to learn the password.
         studio.first_password, studio.show_qr_overlay = auth.first_boot_admin_password, True
+    take_display()
     gfx = GfxEngine(hidden=options.hidden)
     log.info("renderer: %s", gfx.ren.description)
     sound = SoundEngine()

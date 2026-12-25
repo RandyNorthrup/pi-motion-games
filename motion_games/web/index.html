@@ -191,9 +191,10 @@
     <div class="card stack">
       <h2>Connect more phones</h2>
       <div class="codes">
-        <figure><img id="code-wifi" alt="Code to join the Wi-Fi"><figcaption>1. Join <b id="wifi-name"></b><br><span id="wifi-password"></span></figcaption></figure>
-        <figure><img id="code-address" alt="Code to open the controls"><figcaption>2. Open <b id="wifi-address"></b></figcaption></figure>
+        <figure id="join"><img id="code-wifi" alt="Code to join the Wi-Fi"><figcaption>Join <b id="wifi-name"></b><br><span id="wifi-password"></span></figcaption></figure>
+        <figure><img id="code-address" alt="Code to open the controls"><figcaption>Open <b id="wifi-address"></b></figcaption></figure>
       </div>
+      <p id="other-way" hidden></p>
     </div>
     <form class="card stack" id="access-form">
       <h2>Access</h2>
@@ -206,7 +207,7 @@
     <div class="card stack">
       <h2>System</h2>
       <dl id="facts"></dl>
-      <div class="row"><button id="logout">Sign out</button></div>
+      <div class="row"><button id="home" hidden>Back to the home screen</button><button id="logout">Sign out</button></div>
     </div>
   </section>
 

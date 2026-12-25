@@ -51,6 +51,7 @@ class Room:
     news: bool = True     # whether the field changed since the last frame. The camera is slower than the display
     touch: bool = True    # whether games are chosen on the picture itself
     code: bool = False    # whether the menu shows how to join with a phone
+    untouched: float = 0.0  # seconds since somebody used a phone or a key
     invited: int | None = None  # the animal of the phone that has its turn and should choose a game
 
     def advance(self, dt):

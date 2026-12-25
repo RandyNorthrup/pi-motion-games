@@ -3,6 +3,7 @@
 import json
 import math
 from pathlib import Path
+import time
 import weakref
 
 import cv2
@@ -283,6 +284,8 @@ class GfxEngine:
         """Keys and the window."""
         for event in pygame.event.get():
             key = event.key if event.type == pygame.KEYDOWN else None
+            if event.type in (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN):
+                state.touched = time.monotonic()
             if event.type == pygame.QUIT or key == pygame.K_q and event.mod & pygame.KMOD_CTRL:
                 state.running = False
             elif key is not None:

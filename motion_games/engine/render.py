@@ -163,7 +163,12 @@ class Texture:
         # Streaming textures rotate through several names. Updating a name the
         # GPU still reads would stall the frame until it has finished.
         self._names, self._sized = [renderer.gl.one(renderer.gl.glGenTextures)], set()
-        self.name, self.whole = self._names[0], self
+        self.name = self._names[0]
+
+    @property
+    def whole(self):
+        """This image on its own, as a ``Region`` has it. A stored reference to itself would keep the image in the graphics memory."""
+        return self
 
     @classmethod
     def from_array(cls, renderer, pixels, *, mipmap=False, repeat=False, smooth=True):

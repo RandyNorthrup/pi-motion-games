@@ -1,6 +1,7 @@
 """The shared state of the studio, and the table of everything an operator can change."""
 
 from dataclasses import dataclass
+import os
 import re
 import threading
 import time
@@ -122,6 +123,7 @@ class Studio:
     def __init__(self, scenes=("planet_earth",)):
         self.lock = threading.RLock()
         self.running = True
+        self.home = bool(os.environ.get("PI_HOME"))  # whether a home screen has started the games, and waits for their end
         self.scene_ids = tuple(scenes)
         saved = config.load()
         kept = saved.get("settings", {})
@@ -157,6 +159,7 @@ class Studio:
         # Written by the display loop.
         self.game_fps, self.score, self.best, self.phase, self.problem = 0.0, 0, 0, "", ""
         self.asleep = False
+        self.touched = time.monotonic()  # when somebody has last used a phone or a key
         self.first_password = ""  # of the admin, on display until somebody has signed in with it
         self.temp_str, self.power_ok = "n/a", True
         self.toast = ("", (255, 255, 255), 0.0)
@@ -298,7 +301,7 @@ class Studio:
                 report |= {
                     "calib_status": self.calib_status, "calibrated": self.homography is not None, "calibrating": self.calibrating,
                     "cam_fps": round(self.cam_fps, 1), "game_fps": round(self.game_fps, 1), "blobs": len(self.latest_blobs),
-                    "temp": self.temp_str, "power_ok": self.power_ok, "screen_cam_id": self.screen_cam_id,
+                    "temp": self.temp_str, "power_ok": self.power_ok, "home": self.home, "screen_cam_id": self.screen_cam_id,
                     "player_cam_id": self.player_cam_id, "active_cam_id": self.active_cam_id,
                     "cameras": [{"id": c["id"], "label": c["label"]} for c in self.detected_cameras],
                     "clock": None if minute is None else f"{minute // 60:02d}:{minute % 60:02d}",

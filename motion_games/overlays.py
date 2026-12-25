@@ -1,5 +1,7 @@
 """What the studio itself draws on top of a scene: messages, the pause sign and how to connect."""
 
+import time
+
 import numpy as np
 
 from .auth import load_wifi_info
@@ -16,6 +18,17 @@ def portal_address(wifi):
     return wifi["portal_url"] if wifi.get("ap_enabled") else wifi["eth_url"]
 
 
+def other_way(wifi):
+    """(network, address) for phones that are not in the hotspot, or nothing if there is no such way."""
+    addresses = wifi.get("addresses") if wifi.get("ap_enabled") else None
+    return (wifi.get("wifi") or "the same network", addresses[0].replace("http://", "")) if addresses else None
+
+
+def same_network(wifi):
+    """What a phone needs while there is no hotspot."""
+    return f"Your phone has to be in the same Wi-Fi: {wifi['wifi']}" if wifi.get("wifi") else "Your phone has to be in the same network."
+
+
 def code_texture(ren, text):
     """The QR code of a text, one pixel for each of its squares. None without the qrcode package."""
     modules = make_qr_matrix(text)
@@ -26,16 +39,28 @@ def code_texture(ren, text):
 
 
 class ConnectCard:
-    """The two codes that bring a phone to the controls."""
+    """The two codes that bring a phone to the controls, or one while there is no hotspot."""
+
+    LOOK = 2.0  # seconds between two looks at the network, while the card is shown
 
     def __init__(self, gfx):
         self.gfx = gfx
-        self.wifi = load_wifi_info()
-        self.address = portal_address(self.wifi)
-        self.codes = [code_texture(gfx.ren, text) for text in (build_wifi_qr_payload(self.wifi["ssid"], self.wifi.get("password", "")), self.address)]
+        self.wifi, self.address, self.codes, self._looked = None, "", [], -1e9
         self.picture, self.shown = None, None
 
+    def _look(self):
+        """The hotspot comes and goes, and so do the codes."""
+        now = time.monotonic()
+        if now - self._looked < self.LOOK:
+            return
+        self._looked, wifi = now, load_wifi_info()
+        if wifi != self.wifi:
+            self.wifi, self.address, self.shown = wifi, portal_address(wifi), None
+            texts = [build_wifi_qr_payload(wifi["ssid"], wifi.get("password", ""))] if wifi.get("ap_enabled") else []
+            self.codes = [code_texture(self.gfx.ren, text) for text in (*texts, self.address)]
+
     def draw(self, first_password=""):
+        self._look()
         ren = self.gfx.ren
         if self.shown != first_password:
             # The card may stay for hours. As one finished picture it hardly costs the scene behind it anything.
@@ -50,17 +75,23 @@ class ConnectCard:
         gfx = self.gfx
         gfx.plate(W / 2, H / 2, 980, 600, NIGHT, 1.0, 56)
         gfx.text("Control the studio with your phone", W / 2, 112, 48, GOLD, fit=880)
-        steps = ("Join the Wi-Fi", self.wifi["ssid"], self.wifi.get("password", "")), ("Open the controls", self.address.replace("http://", ""), "")
-        for x, number, code, (title, line, detail) in zip((W / 2 - 230, W / 2 + 230), "12", self.codes, steps, strict=True):
-            gfx.text(f"{number}. {title}", x, 176, 34)
+        hotspot, password, other = len(self.codes) == 2, self.wifi.get("password", ""), other_way(self.wifi)
+        page = "Open the controls", self.address.replace("http://", ""), f"In {other[0]}: {other[1]}" if other else ""
+        steps = (("1. Join the Wi-Fi", self.wifi["ssid"], f"Password: {password}" if password else ""), ("2. " + page[0], *page[1:])) if hotspot else (page,)
+        for x, code, (title, line, detail) in zip((W / 2 - 230, W / 2 + 230) if hotspot else (W / 2,), self.codes, steps, strict=True):
+            gfx.text(title, x, 176, 34)
             gfx.plate(x, 342, 270, 270, WHITE, 1.0, 26)
             if code is not None:
                 gfx.draw(code, x, 342, 250, 250)
             gfx.text(line, x, 506, 32, edge=None, fit=420)
             if detail:
-                gfx.text(f"Password: {detail}", x, 546, 28, SOFT, edge=None, fit=420)
-        note = f"First admin password: {first_password}" if first_password else "The controls open by themselves after joining."
-        gfx.text(note, W / 2, 600, 34 if first_password else 28, GOLD if first_password else SOFT, edge=None, fit=880)
+                gfx.text(detail, x, 546, 28, SOFT, edge=None, fit=420)
+        if not hotspot:
+            gfx.text(same_network(self.wifi), W / 2, 546, 28, SOFT, edge=None, fit=880)
+        if first_password:
+            gfx.text(f"First admin password: {first_password}", W / 2, 600, 34, GOLD, edge=None, fit=880)
+        elif hotspot:
+            gfx.text("The controls open by themselves after joining.", W / 2, 600, 28, SOFT, edge=None, fit=880)
 
 
 class Messages:

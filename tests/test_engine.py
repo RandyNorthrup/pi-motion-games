@@ -5,6 +5,7 @@ import gc
 import numpy as np
 import pytest
 
+from motion_games import overlays
 from motion_games.engine import gl as G
 from motion_games.engine.render import READ_H, READ_W, Texture
 from motion_games.gfx import ASSETS_DIR
@@ -187,6 +188,30 @@ def test_messages_and_the_connect_card_draw(gfx):
         draw()
         assert gfx.ren.screenshot().std() > 5
         gfx.ren.present()
+
+
+def test_the_connect_card_follows_the_network(gfx, monkeypatch):
+    network = {"ssid": "TestNet", "password": "example-password", "portal_url": "http://192.168.4.1", "eth_url": "http://192.168.1.20", "ap_enabled": True}
+    monkeypatch.setattr(overlays, "load_wifi_info", lambda: dict(network))
+    card, words, text = ConnectCard(gfx), [], gfx.text
+    monkeypatch.setattr(card, "LOOK", 0.0)
+    monkeypatch.setattr(gfx, "text", lambda line, *rest, **more: (words.append(line), text(line, *rest, **more)))
+
+    def codes():
+        """How many codes there are on the card."""
+        words.clear()
+        gfx.ren.clear()
+        card.draw()
+        row = gfx.ren.screenshot()[250:430].astype(int)
+        gfx.ren.present()
+        return sum(((part.min(2) > 250).mean() > 0.3) for part in (row[:, 310:510], row[:, 540:740], row[:, 770:970]))
+
+    assert codes() == 2 and "TestNet" in words and "192.168.4.1" in words
+    assert codes() == 2 and not words, "it is painted once"
+    network |= {"wifi": "Home", "addresses": ["http://192.168.1.20"]}
+    assert codes() == 2 and "In Home: 192.168.1.20" in words
+    network["ap_enabled"] = False
+    assert codes() == 1 and "192.168.1.20" in words and "TestNet" not in words and "Your phone has to be in the same Wi-Fi: Home" in words
 
 
 def test_kept_quads_look_the_same_again(gfx):

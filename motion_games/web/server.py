@@ -17,7 +17,7 @@ from PIL import Image
 
 from .. import calibration, config
 from ..auth import SESSION_COOKIE, SESSION_TTL_SEC, load_wifi_info
-from ..overlays import portal_address
+from ..overlays import other_way, portal_address
 from ..qr_util import build_wifi_qr_payload, make_qr_png
 from ..scenes import SCENES
 from ..studio import SETTINGS
@@ -154,7 +154,7 @@ class Handler(BaseHTTPRequestHandler):
             # The controls are open. An iPhone then offers "Done" and stays on this Wi-Fi.
             self.send(APPLE_SUCCESS, "text/html")
             return True
-        target = load_wifi_info()["portal_url"].rstrip("/") + "/?captive=1"
+        target = portal_address(load_wifi_info()).rstrip("/") + "/?captive=1"
         self.send(f'<a href="{target}">Open Motion Games</a>'.encode(), "text/html; charset=utf-8", 302, headers=[("Location", target)])
         return True
 
@@ -193,6 +193,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         answer, roles = self.POST[path]
         if roles is None or self.allowed(roles, change=True):
+            self.studio.touched = time.monotonic()  # ends the screen saver
             answer(self, data)
 
     # -- GET ----------------------------------------------------------------------------
@@ -230,6 +231,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.allowed(ADMIN):
             wifi = load_wifi_info()
             self.json({"ssid": wifi["ssid"], "password": wifi.get("password", ""), "address": portal_address(wifi),
+                       "hotspot": bool(wifi.get("ap_enabled")), "wifi": wifi.get("wifi", ""), "other": other_way(wifi),
                        "player_pin_required": self.auth.player_pin_required})
 
     def _code(self, text):
@@ -295,6 +297,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def post_logout(self, _data):
         self.json({"ok": True}, headers=[("Set-Cookie", f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")])
+
+    def post_home(self, _data):
+        """End the games, if there is a home screen that takes over."""
+        if not self.studio.home:
+            self.refuse(409, "There is no home screen")
+            return
+        self.json({"ok": True})
+        self.studio.running = False
 
     def _may_play(self):
         """Take the turn if this phone may have it. Otherwise the refusal has been sent."""
@@ -413,7 +423,7 @@ class Handler(BaseHTTPRequestHandler):
         "/api/config": (post_config, ADMIN), "/api/admin/clock": (post_clock, ADMIN), "/api/calibrate": (post_calibrate, ADMIN),
         "/api/manual_quad": (post_corners, ADMIN), "/api/clear_calib": (post_clear_calibration, ADMIN),
         "/api/admin/cameras": (post_cameras, ADMIN), "/api/admin/wizard_complete": (post_setup_done, ADMIN),
-        "/api/admin/auth_settings": (post_access, ADMIN),
+        "/api/admin/auth_settings": (post_access, ADMIN), "/api/admin/home": (post_home, ADMIN),
     }
 
 

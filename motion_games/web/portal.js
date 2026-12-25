@@ -39,6 +39,7 @@ const held = new Map();   // settings the user is changing: the server may lag b
 /* ---------- talking to the studio ---------- */
 async function get(path) {
   const answer = await fetch(path, { cache: "no-store" });
+  if (answer.status === 404 && (path === "/api/status" || path === "/api/auth/me")) location.replace("/");  // the home screen has come back, with a page of its own
   if (!answer.ok) throw new Error(`${path}: ${answer.status}`);
   return answer.json();
 }
@@ -52,7 +53,7 @@ async function post(path, data = {}) {
       body: JSON.stringify(data),
     });
   } catch {
-    toast("The studio does not answer. Is this phone still on its Wi-Fi?");
+    toast("The Raspberry Pi does not answer. Is this phone still on its Wi-Fi?");
     return null;
   }
   const result = await answer.json().catch(() => ({}));
@@ -417,6 +418,7 @@ function showAdmin() {
     const size = SIZES[b.dataset.size];
     b.setAttribute("aria-pressed", String(Object.entries(size).every(([k, v]) => status[k] === v)));
   });
+  $("home").hidden = !status.home;
   const facts = {
     Picture: `${Math.round(status.game_fps || 0)} frames per second`,
     Camera: status.cam_fps ? `${Math.round(status.cam_fps)} frames per second` : "no picture",
@@ -437,6 +439,7 @@ function openTab(name) {
   all("[data-page]").forEach((p) => { p.hidden = p.dataset.page !== name; });
   all("[data-tab]").forEach((b) => b.setAttribute("aria-current", String(b.dataset.tab === name)));
   stream($("stream"), name === "camera");
+  if (name === "system") loadAccess();
   filter();
   show();
 }
@@ -446,16 +449,25 @@ function stream(image, on) {
   else if (!on) image.removeAttribute("src");
 }
 
-async function loadAccess() {
-  try {
-    const wifi = await get("/api/admin/wifi");
-    text("wifi-name", wifi.ssid);
-    text("wifi-password", wifi.password ? `Password: ${wifi.password}` : "");
-    text("wifi-address", wifi.address.replace("http://", ""));
-    $("new-pin").placeholder = wifi.player_pin_required ? "A PIN is set. Leave empty to remove it." : "No PIN";
-    $("code-wifi").src = "/api/qr/wifi.png";
-    $("code-address").src = "/api/qr/url.png";
-  } catch { /* shown again with the next sign-in */ }
+/* How another phone gets here. The hotspot of the Raspberry Pi may come and go. */
+async function ways() {
+  const wifi = await get("/api/admin/wifi");
+  $("join").hidden = !wifi.hotspot;
+  text("wifi-name", wifi.ssid);
+  text("wifi-password", wifi.password ? `Password: ${wifi.password}` : "");
+  text("wifi-address", wifi.address.replace("http://", ""));
+  const other = !wifi.hotspot ? `The phone has to be in the same ${wifi.wifi ? `Wi-Fi: ${wifi.wifi}` : "network"}.`
+    : wifi.other ? `Already in ${wifi.other[0]}? Open ${wifi.other[1]}` : "";
+  $("other-way").hidden = !other;
+  text("other-way", other);
+  const now = encodeURIComponent(`${wifi.hotspot} ${wifi.address}`); // another picture for another way
+  if (wifi.hotspot) $("code-wifi").src = `/api/qr/wifi.png?${now}`;
+  $("code-address").src = `/api/qr/url.png?${now}`;
+  $("new-pin").placeholder = wifi.player_pin_required ? "A PIN is set. Leave empty to remove it." : "No PIN";
+}
+
+function loadAccess() {
+  return ways().catch(() => { /* shown with the next look at this page */ });
 }
 
 async function calibrate() {
@@ -587,6 +599,21 @@ $("uncalibrate").onclick = async () => { await post("/api/clear_calib"); refresh
 $("step-back").onclick = () => { step = Math.max(0, step - 1); showStep(); };
 $("step-next").onclick = nextStep;
 $("wizard").onclose = () => { stream($("aim"), false); if (status.show_grid) change({ show_grid: false }); };
+let leaving = 0;          // until when a second tap ends the games
+$("home").onclick = async () => {
+  if (Date.now() > leaving) {
+    leaving = Date.now() + 4000;
+    text("home", "Tap again to end the games");
+    setTimeout(() => text("home", "Back to the home screen"), 4000);
+    return;
+  }
+  const answer = await post("/api/admin/home");
+  if (!answer || answer.error) return;
+  toast("The home screen opens. This page follows.");
+  // The home screen has a page of its own at the same address.
+  const follow = () => fetch("/api/auth/me", { cache: "no-store" }).then((reply) => { if (reply.ok) throw reply; location.replace("/"); }).catch(() => setTimeout(follow, 1500));
+  setTimeout(follow, 3000);
+};
 $("logout").onclick = async () => { await post("/api/auth/logout"); tab = "play"; start(); };
 $("pin-form").onsubmit = (e) => { e.preventDefault(); signIn("player", { pin: $("pin").value }, e.target); };
 $("admin-form").onsubmit = (e) => { e.preventDefault(); signIn("admin", { password: $("password").value }, e.target); };
@@ -598,5 +625,8 @@ $("access-form").onsubmit = async (e) => {
   e.target.querySelector(".error").textContent = result?.error || "";
   if (result && !result.error) { e.target.reset(); toast(result.message); loadAccess(); }
 };
-setInterval(() => { if (!document.hidden && me.authenticated) refresh(); }, POLL);
+setInterval(() => {
+  if (document.hidden) return;
+  if (me.authenticated) refresh(); else get("/api/auth/me").catch(() => {});
+}, POLL);
 start();
