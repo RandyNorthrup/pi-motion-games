@@ -215,7 +215,7 @@ class Show:
             room.view_mode, room.players = studio.view_mode, 2 if studio.play_mode == "2p" else 1
             room.mirror_alpha = studio.mirror_alpha / 100
             room.touch, room.code = studio.touch_menu, studio.menu_code and studio.phones != "host"
-            room.invited = studio.turns.invited
+            room.invited, room.untouched = studio.turns.invited, now - studio.touched
             if now - studio.latest_cam_ts > CAMERA_LOST:
                 problem = "No picture from the camera. Check its cable."
             elif mirror:

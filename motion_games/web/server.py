@@ -193,6 +193,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         answer, roles = self.POST[path]
         if roles is None or self.allowed(roles, change=True):
+            self.studio.touched = time.monotonic()  # ends the screen saver
             answer(self, data)
 
     # -- GET ----------------------------------------------------------------------------

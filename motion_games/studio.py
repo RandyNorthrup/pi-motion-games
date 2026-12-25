@@ -159,6 +159,7 @@ class Studio:
         # Written by the display loop.
         self.game_fps, self.score, self.best, self.phase, self.problem = 0.0, 0, 0, "", ""
         self.asleep = False
+        self.touched = time.monotonic()  # when somebody has last used a phone or a key
         self.first_password = ""  # of the admin, on display until somebody has signed in with it
         self.temp_str, self.power_ok = "n/a", True
         self.toast = ("", (255, 255, 255), 0.0)

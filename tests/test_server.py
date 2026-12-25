@@ -302,3 +302,9 @@ def test_only_a_home_screen_ends_the_games(admin, studio):
     studio.home = True
     assert admin.get("/api/status").json["home"]
     assert admin.post("/api/admin/home").code == 200 and not studio.running
+
+
+def test_using_a_phone_ends_the_screen_saver_but_an_open_page_does_not(guest, studio):
+    studio.touched = 5.0
+    assert guest.get("/api/status").code == 200 and studio.touched == 5.0
+    assert guest.post("/api/play", {"paused": False}).code == 200 and studio.touched > 5.0

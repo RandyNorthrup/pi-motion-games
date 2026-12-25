@@ -8,6 +8,7 @@ from motion_games.app import Show
 from motion_games.engine.field import SHARED, Field
 from motion_games.navigation import Spot, WayOut, stay
 from motion_games.scenes import SCENES
+from motion_games.scenes.menu import SAVER
 from motion_games.stage import H, Room, W
 
 STEP = 1 / 30
@@ -135,6 +136,46 @@ def test_a_blind_or_switched_off_menu_chooses_nothing(menu):
         setattr(room, name, value)
         assert wait(4, place(scene.cards[0])) is None and scene.game is None
         setattr(room, name, before)
+
+
+def look(gfx, scene, room):
+    gfx.ren.clear()
+    scene.render(room)
+    seen = gfx.ren.screenshot().astype(int)
+    gfx.ren.present()
+    return seen
+
+
+def test_the_screen_saver_moves_and_is_dark(menu, gfx):
+    scene, room, wait = menu
+    room.untouched, scene.age = 1e9, 1e9
+    wait(1)
+    assert look(gfx, scene, room).mean() > 40
+    lit = np.zeros((H, W), int)
+    for minute in range(20):
+        room.absent = SAVER + 10 + minute * 53
+        wait(0.1)
+        seen = look(gfx, scene, room)
+        assert 1 < seen.mean() < 45 and seen.max() < 200, "a little light for the camera, and never much"
+        lit += seen.max(2) > 40
+    assert lit.max() <= 14, "no place stays bright"
+
+
+def test_whoever_steps_in_ends_the_screen_saver_but_starts_nothing_yet(menu, gfx):
+    scene, room, wait = menu
+    room.untouched, scene.age, room.absent = 1e9, 1e9, SAVER + 60
+    wait(1, place(scene.cards[0]))
+    assert not scene.saving and scene.chosen is None and scene.game is None
+    assert look(gfx, scene, room).mean() > 40
+    room.absent = SAVER + 60
+    wait(0.1)
+    assert scene.saving
+    for change in {"untouched": 1.0}, {"untouched": 1e9, "invited": 2}:
+        for name, value in change.items():
+            setattr(room, name, value)
+        room.absent = SAVER + 60
+        wait(0.1)
+        assert not scene.saving
 
 
 # -- the way out ----------------------------------------------------------------------------------------
@@ -337,3 +378,13 @@ def test_the_way_out_can_be_switched_off(show, studio):
         assert not show._has_way_out() and not run(3, HOUSE, until=lambda: studio.scene_id == "menu" or show.way_out.asking)
         studio.apply(before)
         run(0.5)
+
+
+def test_keys_and_phones_count_as_somebody(show, studio):
+    show, run = show
+    studio.touched = run.time() - 1000
+    run(0.2)
+    assert 999 < show.room.untouched < 1002
+    studio.touched = run.time()
+    run(0.2)
+    assert show.room.untouched < 1
