@@ -9,7 +9,7 @@ from ..auth import load_wifi_info
 from ..engine.render import Texture
 from ..gfx import ASSETS_DIR, Sheet
 from ..navigation import NIGHT, Spot, card, progress, stay
-from ..overlays import code_texture
+from ..overlays import code_texture, portal_address
 from ..qr_util import build_wifi_qr_payload
 from ..stage import BLUE, FEET, GOLD, HAND, RED, WHITE, H, Scene, W, bounce, clamp, ease
 from ..turns import ANIMALS, animal
@@ -18,6 +18,7 @@ PITCH, PICTURE, ROW = 259, 232, 318     # distance and size of the cards, and th
 ON_PAGE, COLUMNS = 4, 8                 # cards on a page, and pictures side by side in the texture
 FLIP = 7.0                              # seconds until the next page while nobody is there
 TEAMS_WAIT = 9.0
+ASK = 5.0                               # seconds between two looks at the network
 SAVER = 180.0                           # seconds without anybody until the screen saver comes
 FLOATING, DIM = 7, 0.45                 # pictures in it, and how bright they are
 ORDER = ("games", "nature", "world", "music", "pets")
@@ -41,9 +42,8 @@ class Menu(Scene):
         self.entries = sorted((cls for cls in SCENES.values() if cls.category in ORDER), key=lambda cls: ORDER.index(cls.category))
         self.pictures = self._pictures([cls.id for cls in self.entries])
         self.number = {cls.id: i for i, cls in enumerate(self.entries)}
-        wifi = load_wifi_info()
-        self.network = wifi["ssid"]
-        self.code = code_texture(self.ren, build_wifi_qr_payload(self.network, wifi.get("password", "")))
+        self.wifi, self.code, self.asked = None, None, -1e9
+        self._ask()
         self.shown, self.page, self.surface = self.entries, 0, None
         self.cards = [Spot(W / 2 + (i - 1.5) * PITCH, ROW, 246, 316) for i in range(ON_PAGE)]
         self.arrows = [Spot(56, ROW, 104, 330, 0.7, again=True), Spot(W - 56, ROW, 104, 330, 0.7, again=True)]
@@ -53,6 +53,13 @@ class Menu(Scene):
         self.since = self.slid = self.quiet = 0.0
         self.saving, self.awake = 0.0, 1.0      # seconds of the screen saver, and since its end
         self.way = 1
+
+    def _ask(self):
+        """The hotspot comes and goes while the menu is on. The code then leads to the Wi-Fi, or straight to the page."""
+        self.asked, wifi = self.age, load_wifi_info()
+        if wifi != self.wifi:
+            self.wifi = wifi
+            self.code = code_texture(self.ren, build_wifi_qr_payload(wifi["ssid"], wifi.get("password", "")) if wifi.get("ap_enabled") else portal_address(wifi))
 
     def _pictures(self, names):
         """A square of every card, with round corners, side by side in one texture."""
@@ -100,6 +107,8 @@ class Menu(Scene):
             self.surface, self.page = room.view_mode, 0
             self.shown = [cls for cls in self.entries if cls.suits(room.view_mode)]
         self.since, self.slid, self.quiet = self.since + dt, self.slid + dt, self.quiet + dt
+        if self.age - self.asked > ASK:
+            self._ask()
         if room.absent < 1.5:
             self.quiet = 0.0
         self._rest(dt, room)
@@ -280,13 +289,18 @@ class Menu(Scene):
     def _connect(self):
         """How to use a phone instead."""
         gfx, y, modules = self.gfx, 622, self.code.width
-        side = modules * max(3, 156 // modules)  # whole pixels keep the code sharp
+        side = modules * max(3, 145 // modules)  # whole pixels keep the code sharp
         gfx.plate(W / 2, y, 860, 168, NIGHT, 0.9, 40)
         gfx.plate(W / 2 - 334, y, side + 4, side + 4, WHITE, 1.0, 10, shadow=False)
         gfx.draw(self.code, W / 2 - 334, y, side, side)
         gfx.text("Or play with your phone", W / 2 - 230, y - 38, 42, GOLD, align=0, fit=620)
-        gfx.text("Point its camera at the code and join the Wi-Fi.", W / 2 - 230, y + 10, 28, edge=None, align=0, fit=620)
-        gfx.text("The games open by themselves.", W / 2 - 230, y + 46, 28, SOFT, edge=None, align=0, fit=620)
+        if self.wifi.get("ap_enabled"):
+            lines = "Point its camera at the code and join the Wi-Fi.", "The games open by themselves."
+        else:
+            network = self.wifi.get("wifi")
+            lines = "Point its camera at the code.", f"It has to be in the same Wi-Fi: {network}" if network else "It has to be in the same network."
+        gfx.text(lines[0], W / 2 - 230, y + 10, 28, edge=None, align=0, fit=620)
+        gfx.text(lines[1], W / 2 - 230, y + 46, 28, SOFT, edge=None, align=0, fit=620)
 
 
 SCENES = (Menu,)

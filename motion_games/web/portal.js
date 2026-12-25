@@ -439,6 +439,7 @@ function openTab(name) {
   all("[data-page]").forEach((p) => { p.hidden = p.dataset.page !== name; });
   all("[data-tab]").forEach((b) => b.setAttribute("aria-current", String(b.dataset.tab === name)));
   stream($("stream"), name === "camera");
+  if (name === "system") loadAccess();
   filter();
   show();
 }
@@ -448,16 +449,25 @@ function stream(image, on) {
   else if (!on) image.removeAttribute("src");
 }
 
-async function loadAccess() {
-  try {
-    const wifi = await get("/api/admin/wifi");
-    text("wifi-name", wifi.ssid);
-    text("wifi-password", wifi.password ? `Password: ${wifi.password}` : "");
-    text("wifi-address", wifi.address.replace("http://", ""));
-    $("new-pin").placeholder = wifi.player_pin_required ? "A PIN is set. Leave empty to remove it." : "No PIN";
-    $("code-wifi").src = "/api/qr/wifi.png";
-    $("code-address").src = "/api/qr/url.png";
-  } catch { /* shown again with the next sign-in */ }
+/* How another phone gets here. The hotspot of the Raspberry Pi may come and go. */
+async function ways() {
+  const wifi = await get("/api/admin/wifi");
+  $("join").hidden = !wifi.hotspot;
+  text("wifi-name", wifi.ssid);
+  text("wifi-password", wifi.password ? `Password: ${wifi.password}` : "");
+  text("wifi-address", wifi.address.replace("http://", ""));
+  const other = !wifi.hotspot ? `The phone has to be in the same ${wifi.wifi ? `Wi-Fi: ${wifi.wifi}` : "network"}.`
+    : wifi.other ? `Already in ${wifi.other[0]}? Open ${wifi.other[1]}` : "";
+  $("other-way").hidden = !other;
+  text("other-way", other);
+  const now = encodeURIComponent(`${wifi.hotspot} ${wifi.address}`); // another picture for another way
+  if (wifi.hotspot) $("code-wifi").src = `/api/qr/wifi.png?${now}`;
+  $("code-address").src = `/api/qr/url.png?${now}`;
+  $("new-pin").placeholder = wifi.player_pin_required ? "A PIN is set. Leave empty to remove it." : "No PIN";
+}
+
+function loadAccess() {
+  return ways().catch(() => { /* shown with the next look at this page */ });
 }
 
 async function calibrate() {

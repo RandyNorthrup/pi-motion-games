@@ -7,7 +7,7 @@ import pytest
 from motion_games.app import Show
 from motion_games.engine.field import SHARED, Field
 from motion_games.navigation import Spot, WayOut, stay
-from motion_games.scenes import SCENES
+from motion_games.scenes import SCENES, menu as menu_scene
 from motion_games.scenes.menu import SAVER
 from motion_games.stage import H, Room, W
 
@@ -144,6 +144,24 @@ def look(gfx, scene, room):
     seen = gfx.ren.screenshot().astype(int)
     gfx.ren.present()
     return seen
+
+
+def test_the_code_follows_the_network(menu, gfx, monkeypatch):
+    scene, room, wait = menu
+    network = {"ssid": "TestNet", "password": "example-password", "portal_url": "http://192.168.4.1", "eth_url": "http://192.168.1.20", "ap_enabled": True}
+    monkeypatch.setattr(menu_scene, "load_wifi_info", lambda: dict(network))
+    texts, make, said, text = [], menu_scene.code_texture, [], gfx.text
+    monkeypatch.setattr(menu_scene, "code_texture", lambda ren, words: texts.append(words) or make(ren, words))
+    monkeypatch.setattr(gfx, "text", lambda line, *rest, **more: (said.append(line), text(line, *rest, **more)))
+    wait(menu_scene.ASK * 2.5)
+    network |= {"ap_enabled": False, "wifi": "Home"}
+    wait(menu_scene.ASK * 2.5)
+    assert texts == ["WIFI:T:WPA;S:TestNet;P:example-password;;", "http://192.168.1.20"], "once for each change"
+    room.code = True
+    gfx.ren.clear()
+    scene.draw(room)
+    gfx.ren.present()
+    assert "It has to be in the same Wi-Fi: Home" in said
 
 
 def test_the_screen_saver_moves_and_is_dark(menu, gfx):
