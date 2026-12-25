@@ -5,5 +5,6 @@
   "command": ["python3", "-u", "-m", "motion_games.app"],
   "environment": {"SDL_AUDIODRIVER": "alsa"},
   "handover": true,
-  "packages": ["python3-opencv", "v4l-utils", "alsa-utils"]
+  "packages": ["python3-opencv", "v4l-utils", "alsa-utils"],
+  "data": [".motion_games_auth.json", ".motion_games_config.json"]
 }

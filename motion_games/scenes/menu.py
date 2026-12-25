@@ -11,6 +11,7 @@ from ..gfx import ASSETS_DIR, Sheet
 from ..navigation import NIGHT, Spot, card, progress, stay
 from ..overlays import code_texture, portal_address
 from ..qr_util import build_wifi_qr_payload
+from ..saver import Saver
 from ..stage import BLUE, FEET, GOLD, HAND, RED, WHITE, H, Scene, W, bounce, clamp, ease
 from ..turns import ANIMALS, animal
 
@@ -20,7 +21,6 @@ FLIP = 7.0                              # seconds until the next page while nobo
 TEAMS_WAIT = 9.0
 ASK = 5.0                               # seconds between two looks at the network
 SAVER = 180.0                           # seconds without anybody until the screen saver comes
-FLOATING, DIM = 7, 0.45                 # pictures in it, and how bright they are
 ORDER = ("games", "nature", "world", "music", "pets")
 SOFT = (206, 198, 240)
 # Which part of a wide card its square shows, from 0 (left) to 1 (right), where the middle would miss the point.
@@ -52,6 +52,7 @@ class Menu(Scene):
         self.chosen = None      # (scene, play mode or None) for the show to open
         self.since = self.slid = self.quiet = 0.0
         self.saving, self.awake = 0.0, 1.0      # seconds of the screen saver, and since its end
+        self.saver = Saver(self.ren)
         self.way = 1
 
     def _ask(self):
@@ -176,20 +177,9 @@ class Menu(Scene):
             self.gfx.rect(0, 0, W, H, (0, 0, 0), dark)
 
     def _draw_saver(self, room, seconds):
-        """Pictures of the games float upward in the dark. Nothing stays in its place, and most of the picture is black.
-
-        A bright picture that never changes is bad for projectors. This one still gives the camera
-        a little light, so that it sees who steps into it.
-        """
+        """Light wanders over a black picture (see saver.py), and an invitation with it."""
         light = min(1.0, seconds / 3)
-        self.gfx.rect(0, 0, W, H, (0, 0, 0))
-        for number in range(FLOATING):
-            share = number * 0.618 % 1
-            side, lane = 120 + 70 * share, (number * 3 % FLOATING + 0.5) / FLOATING
-            way = H + 2 * side
-            rounds, y = divmod(seconds * (13 + 9 * share) + way * (number + 0.5) / FLOATING, way)
-            cls = self.shown[(number + int(rounds) * FLOATING) % len(self.shown)]
-            self.pictures.draw(self.number[cls.id], lane * W + 50 * math.sin(seconds * 0.09 + number * 2), H + side - y, side, alpha=DIM * light)
+        self.saver.draw(seconds, light)
         if not room.touch or room.problem:
             text = "Pick a game on your phone!" if room.code else ""
         else:

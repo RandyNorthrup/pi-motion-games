@@ -63,6 +63,10 @@ The controls also offer a playlist that changes scenes by itself (on a floor it 
 
 ## Installation
 
+With [Pi Home](https://github.com/RandyNorthrup/pi-home), the home screen for the Raspberry Pi: open its Pi Store on the picture, choose Motion Games and then *Get*. That is all.
+
+Without it, the Raspberry Pi starts straight into the games:
+
 ```bash
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends git \
@@ -74,7 +78,7 @@ sudo pi-motion-games/scripts/setup_pi_ap.sh
 
 The script turns the Wi-Fi chip of the Pi into a hotspot and starts the studio with every boot. The wired network stays as it is. The script can be run again at any time and keeps the Wi-Fi password. `MS_WIFI_SSID` and `MS_WIFI_PASS` choose a name and a password.
 
-With [Pi Home](https://github.com/RandyNorthrup/pi-home), the hotspot belongs to the home screen: it can be on together with a Wi-Fi or a cable, or be off. The script then leaves the network alone, and the codes on the picture show the way that works at the moment.
+With Pi Home, the hotspot belongs to the home screen: it can be on together with a Wi-Fi or a cable, or be off. The script then leaves the network alone, and the codes on the picture show the way that works at the moment.
 
 ## First steps
 

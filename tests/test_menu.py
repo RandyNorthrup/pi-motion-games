@@ -170,13 +170,13 @@ def test_the_screen_saver_moves_and_is_dark(menu, gfx):
     wait(1)
     assert look(gfx, scene, room).mean() > 40
     lit = np.zeros((H, W), int)
-    for minute in range(20):
-        room.absent = SAVER + 10 + minute * 53
+    for moment in range(30):
+        room.absent = SAVER + 12 + moment * 29.7
         wait(0.1)
         seen = look(gfx, scene, room)
-        assert 1 < seen.mean() < 45 and seen.max() < 200, "a little light for the camera, and never much"
-        lit += seen.max(2) > 40
-    assert lit.max() <= 14, "no place stays bright"
+        assert seen.mean() < 25, "never much light"
+        lit += seen.max(2) > 50
+    assert (lit > 0).mean() > 0.4 and lit.max() < 14, "it goes everywhere and stays nowhere"
 
 
 def test_whoever_steps_in_ends_the_screen_saver_but_starts_nothing_yet(menu, gfx):
