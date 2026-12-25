@@ -39,6 +39,7 @@ const held = new Map();   // settings the user is changing: the server may lag b
 /* ---------- talking to the studio ---------- */
 async function get(path) {
   const answer = await fetch(path, { cache: "no-store" });
+  if (answer.status === 404 && path === "/api/status") location.replace("/");  // the home screen has come back, with a page of its own
   if (!answer.ok) throw new Error(`${path}: ${answer.status}`);
   return answer.json();
 }
