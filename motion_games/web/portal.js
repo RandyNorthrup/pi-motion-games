@@ -39,7 +39,7 @@ const held = new Map();   // settings the user is changing: the server may lag b
 /* ---------- talking to the studio ---------- */
 async function get(path) {
   const answer = await fetch(path, { cache: "no-store" });
-  if (answer.status === 404 && path === "/api/status") location.replace("/");  // the home screen has come back, with a page of its own
+  if (answer.status === 404 && (path === "/api/status" || path === "/api/auth/me")) location.replace("/");  // the home screen has come back, with a page of its own
   if (!answer.ok) throw new Error(`${path}: ${answer.status}`);
   return answer.json();
 }
@@ -615,5 +615,8 @@ $("access-form").onsubmit = async (e) => {
   e.target.querySelector(".error").textContent = result?.error || "";
   if (result && !result.error) { e.target.reset(); toast(result.message); loadAccess(); }
 };
-setInterval(() => { if (!document.hidden && me.authenticated) refresh(); }, POLL);
+setInterval(() => {
+  if (document.hidden) return;
+  if (me.authenticated) refresh(); else get("/api/auth/me").catch(() => {});
+}, POLL);
 start();
