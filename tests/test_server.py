@@ -295,3 +295,10 @@ def test_a_phone_that_asks_without_end_is_slowed_down(monkeypatch, guest, other)
     count = len(naps)
     other.get("/api/status")
     assert len(naps) == count
+
+
+def test_only_a_home_screen_ends_the_games(admin, studio):
+    assert admin.post("/api/admin/home").code == 409 and studio.running and not admin.get("/api/status").json["home"]
+    studio.home = True
+    assert admin.get("/api/status").json["home"]
+    assert admin.post("/api/admin/home").code == 200 and not studio.running

@@ -296,6 +296,14 @@ class Handler(BaseHTTPRequestHandler):
     def post_logout(self, _data):
         self.json({"ok": True}, headers=[("Set-Cookie", f"{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")])
 
+    def post_home(self, _data):
+        """End the games, if there is a home screen that takes over."""
+        if not self.studio.home:
+            self.refuse(409, "There is no home screen")
+            return
+        self.json({"ok": True})
+        self.studio.running = False
+
     def _may_play(self):
         """Take the turn if this phone may have it. Otherwise the refusal has been sent."""
         rule, host = self.studio.phones, self.role == "admin"
@@ -413,7 +421,7 @@ class Handler(BaseHTTPRequestHandler):
         "/api/config": (post_config, ADMIN), "/api/admin/clock": (post_clock, ADMIN), "/api/calibrate": (post_calibrate, ADMIN),
         "/api/manual_quad": (post_corners, ADMIN), "/api/clear_calib": (post_clear_calibration, ADMIN),
         "/api/admin/cameras": (post_cameras, ADMIN), "/api/admin/wizard_complete": (post_setup_done, ADMIN),
-        "/api/admin/auth_settings": (post_access, ADMIN),
+        "/api/admin/auth_settings": (post_access, ADMIN), "/api/admin/home": (post_home, ADMIN),
     }
 
 

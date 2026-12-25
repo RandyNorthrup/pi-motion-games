@@ -1,0 +1,7 @@
+{
+  "name": "Motion Games",
+  "about": "Games and worlds for floors and walls",
+  "cover": "docs/cover.jpg",
+  "command": ["python3", "-u", "-m", "motion_games.app"],
+  "environment": {"SDL_AUDIODRIVER": "alsa"}
+}

@@ -87,6 +87,8 @@ sed -i 's|^#\?DAEMON_CONF=.*|DAEMON_CONF="/etc/hostapd/hostapd.conf"|' /etc/defa
 echo "[4/7] Writing dnsmasq DHCP + Captive Portal DNS hijack on ${AP_IF} ONLY..."
 cat >/etc/dnsmasq.d/motion-studio-captive.conf <<EOF
 interface=${AP_IF}
+# Without this line the Raspberry Pi would ask here as well, and never find the internet.
+except-interface=lo
 bind-interfaces
 # Short leases: the addresses of visitors who have left are soon free for the next ones.
 dhcp-range=192.168.4.10,192.168.4.250,255.255.255.0,2h
@@ -142,10 +144,16 @@ done
 systemctl disable motion-studio 2>/dev/null || true
 systemctl daemon-reload
 systemctl unmask hostapd 2>/dev/null || true
-systemctl enable motion-studio-ap-net hostapd dnsmasq motion-games
+systemctl enable motion-studio-ap-net hostapd dnsmasq
 systemctl restart motion-studio-ap-net
 systemctl restart hostapd
 systemctl restart dnsmasq
-systemctl restart motion-games
+if systemctl is-enabled --quiet pi-home 2>/dev/null; then
+  systemctl disable motion-games 2>/dev/null || true
+  systemctl restart pi-home  # a home screen starts the games when somebody chooses them
+else
+  systemctl enable motion-games
+  systemctl restart motion-games
+fi
 
 echo "AP_READY SSID=${SSID} IP=${AP_IP}"

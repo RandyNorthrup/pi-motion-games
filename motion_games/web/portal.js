@@ -52,7 +52,7 @@ async function post(path, data = {}) {
       body: JSON.stringify(data),
     });
   } catch {
-    toast("The studio does not answer. Is this phone still on its Wi-Fi?");
+    toast("The Raspberry Pi does not answer. Is this phone still on its Wi-Fi?");
     return null;
   }
   const result = await answer.json().catch(() => ({}));
@@ -417,6 +417,7 @@ function showAdmin() {
     const size = SIZES[b.dataset.size];
     b.setAttribute("aria-pressed", String(Object.entries(size).every(([k, v]) => status[k] === v)));
   });
+  $("home").hidden = !status.home;
   const facts = {
     Picture: `${Math.round(status.game_fps || 0)} frames per second`,
     Camera: status.cam_fps ? `${Math.round(status.cam_fps)} frames per second` : "no picture",
@@ -587,6 +588,21 @@ $("uncalibrate").onclick = async () => { await post("/api/clear_calib"); refresh
 $("step-back").onclick = () => { step = Math.max(0, step - 1); showStep(); };
 $("step-next").onclick = nextStep;
 $("wizard").onclose = () => { stream($("aim"), false); if (status.show_grid) change({ show_grid: false }); };
+let leaving = 0;          // until when a second tap ends the games
+$("home").onclick = async () => {
+  if (Date.now() > leaving) {
+    leaving = Date.now() + 4000;
+    text("home", "Tap again to end the games");
+    setTimeout(() => text("home", "Back to the home screen"), 4000);
+    return;
+  }
+  const answer = await post("/api/admin/home");
+  if (!answer || answer.error) return;
+  toast("The home screen opens. This page follows.");
+  // The home screen has a page of its own at the same address.
+  const follow = () => fetch("/api/auth/me", { cache: "no-store" }).then((reply) => { if (reply.ok) throw reply; location.replace("/"); }).catch(() => setTimeout(follow, 1500));
+  setTimeout(follow, 3000);
+};
 $("logout").onclick = async () => { await post("/api/auth/logout"); tab = "play"; start(); };
 $("pin-form").onsubmit = (e) => { e.preventDefault(); signIn("player", { pin: $("pin").value }, e.target); };
 $("admin-form").onsubmit = (e) => { e.preventDefault(); signIn("admin", { password: $("password").value }, e.target); };
