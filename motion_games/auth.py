@@ -17,13 +17,10 @@ import json
 import os
 from pathlib import Path
 import secrets
-import socket
 import threading
 import time
 
 AUTH_FILE = Path.home() / ".motion_games_auth.json"
-WIFI_META_FILE = Path("/etc/motion_studio/wifi.json")
-LOCAL_WIFI_META_FILE = Path.home() / ".motion_studio_wifi.json"
 
 SESSION_COOKIE = "ms_session"
 SESSION_TTL_SEC = 60 * 60 * 12  # 12 hours
@@ -55,47 +52,6 @@ def generate_readable_password() -> str:
     p1 = "".join(secrets.choice(alphabet) for _ in range(4))
     p2 = "".join(secrets.choice(alphabet) for _ in range(5))
     return f"{p1}-{p2}"
-
-
-def _from_pi_home() -> dict | None:
-    """What Pi Home says about the network, if it has started this program and looks after the network. None if not."""
-    path = os.environ.get("PI_HOME_NETWORK")
-    if not path:
-        return None
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = None
-    data = data if isinstance(data, dict) else {"ap_enabled": False}
-    addresses = [address for address in data.pop("addresses", None) or [] if isinstance(address, str)]
-    # Without any other network this is the only guess, and nobody sees it while the hotspot is on.
-    return {**data, "addresses": addresses, "eth_url": addresses[0] if addresses else f"http://{socket.gethostname()}.local"}
-
-
-def load_wifi_info() -> dict:
-    """The hotspot, if there is one, and the addresses of the controls. Pi Home may change them at any time."""
-    default = {
-        "ssid": os.environ.get("MS_WIFI_SSID", "MotionGames"),
-        "password": os.environ.get("MS_WIFI_PASS", ""),
-        "portal_url": os.environ.get("MS_PORTAL_URL", "http://192.168.4.1"),
-        "eth_url": "http://192.168.88.2:8080",
-        "ap_enabled": False,
-        "wifi": "",         # the name of the Wi-Fi that the Raspberry Pi has joined, if anybody knows it
-        "addresses": [],    # of the controls in the networks of others
-    }
-    managed = _from_pi_home()
-    if managed is not None:
-        return default | managed
-    for path in (WIFI_META_FILE, LOCAL_WIFI_META_FILE):
-        if path.exists():
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    default.update(data)
-                    break
-            except Exception:
-                pass
-    return default
 
 
 class AuthManager:

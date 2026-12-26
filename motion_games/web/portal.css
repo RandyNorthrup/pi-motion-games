@@ -110,7 +110,8 @@ details[open] summary::before { content: "–"; }
 .view canvas { position: absolute; inset: 0; height: 100%; pointer-events: none; }
 .view.picking img { cursor: crosshair; outline: 3px solid var(--gold); }
 [data-page=camera]:not([hidden]) { display: grid; gap: 0 16px; }
-.codes { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.codes { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 14px; }
+.codes figure { max-width: 300px; }
 .codes img { width: 100%; border-radius: 14px; background: #fff; }
 .codes figcaption { padding-top: 8px; overflow-wrap: anywhere; }
 #cameras button { display: grid; border-radius: 18px; padding: 8px; font-size: .9rem; }

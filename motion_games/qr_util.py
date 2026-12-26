@@ -5,6 +5,7 @@ Generates crisp scannable QR matrices and PNG bytes for both:
 - Web Admin UI Connect / Share card
 """
 
+from functools import lru_cache
 from io import BytesIO
 import numpy as np
 
@@ -24,8 +25,12 @@ def build_wifi_qr_payload(ssid: str, password: str = "") -> str:
     return f"WIFI:T:nopass;S:{s};;"
 
 
+@lru_cache(maxsize=16)
 def make_qr_matrix(data: str) -> np.ndarray | None:
-    """Return a boolean 2D numpy array (True = black module) with 4-module quiet zone."""
+    """Return a boolean 2D numpy array (True = black module) with 4-module quiet zone.
+
+    A code takes a Raspberry Pi several frames, so the last ones are kept. Please do not change them.
+    """
     try:
         import qrcode  # type: ignore
 

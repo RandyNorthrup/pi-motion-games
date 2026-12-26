@@ -109,7 +109,7 @@ def test_rounds_start_end_and_repeat(gfx, play, name, teams):
     assert scene.phase in ("wait", "count")
 
 
-def test_the_show_changes_scenes_and_tells_the_controls(gfx, studio):
+def test_the_show_changes_scenes_and_tells_the_controls(gfx, studio, ways):
     ear = Ear()
     show = Show(studio, gfx, ear)
     now = show._started
@@ -132,6 +132,10 @@ def test_the_show_changes_scenes_and_tells_the_controls(gfx, studio):
     assert show.scene.age == age
     studio.apply({"paused": False, "show_grid": True, "show_qr_overlay": True})
     run(0.3)
+    assert show.connect.picture is None, "nobody has looked at the network yet"
+    studio.ways = ways()
+    run(0.3)
+    assert show.connect.shown[0] is studio.ways and not show.room.code, "the menu does not say it as well"
     run(9)
     assert "camera" in studio.problem, "there is no camera in this test"
     studio.apply({"display": "off"})

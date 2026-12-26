@@ -16,8 +16,8 @@ from urllib.parse import parse_qs, urlparse
 from PIL import Image
 
 from .. import calibration, config
-from ..auth import SESSION_COOKIE, SESSION_TTL_SEC, load_wifi_info
-from ..overlays import other_way, portal_address
+from ..auth import SESSION_COOKIE, SESSION_TTL_SEC
+from ..network import load_wifi_info, other_way, portal_address
 from ..qr_util import build_wifi_qr_payload, make_qr_png
 from ..scenes import SCENES
 from ..studio import SETTINGS
@@ -109,6 +109,11 @@ class Handler(BaseHTTPRequestHandler):
     def client(self):
         return self.client_address[0]
 
+    @property
+    def own(self):
+        """The address of this computer that the phone has used. It works in the network of that phone, whatever others there are."""
+        return self.connection.getsockname()[0]
+
     def session(self):
         try:
             cookie = SimpleCookie(self.headers.get("Cookie", "")).get(SESSION_COOKIE)
@@ -148,13 +153,13 @@ class Handler(BaseHTTPRequestHandler):
     def captive(self, path):
         """Lead a phone that has just joined the Wi-Fi to the controls."""
         host = self.headers.get("Host", "").rsplit(":", 1)[0].lower()
-        if path not in PROBES and (not host or OWN_HOSTS.fullmatch(host)):
+        if path not in PROBES and (not host or host == self.own or OWN_HOSTS.fullmatch(host)):
             return False
         if path in APPLE_PROBES and time.monotonic() - self.seen.get(self.client, -1e9) < PORTAL_IN_USE:
             # The controls are open. An iPhone then offers "Done" and stays on this Wi-Fi.
             self.send(APPLE_SUCCESS, "text/html")
             return True
-        target = portal_address(load_wifi_info()).rstrip("/") + "/?captive=1"
+        target = portal_address(load_wifi_info(), self.own).rstrip("/") + "/?captive=1"
         self.send(f'<a href="{target}">Open Motion Games</a>'.encode(), "text/html; charset=utf-8", 302, headers=[("Location", target)])
         return True
 
@@ -244,10 +249,26 @@ class Handler(BaseHTTPRequestHandler):
     def get_wifi_code(self, _query):
         if self.allowed(ADMIN):
             wifi = load_wifi_info()
-            self._code(build_wifi_qr_payload(wifi["ssid"], wifi.get("password", "")))
+            if wifi.get("ap_enabled"):
+                self._code(build_wifi_qr_payload(wifi["ssid"], wifi.get("password", "")))
+            else:
+                self.refuse(404, "The hotspot is off")
+
+    def get_other_code(self, _query):
+        """For phones that are in the other network beside the hotspot."""
+        if self.allowed(ADMIN):
+            other = other_way(load_wifi_info())
+            if other:
+                self._code(f"http://{other[1]}")
+            else:
+                self.refuse(404, "There is no other network")
 
     def get_address_code(self, _query):
-        self._code(portal_address(load_wifi_info()))
+        address = portal_address(load_wifi_info())
+        if address:
+            self._code(address)
+        else:
+            self.refuse(404, "There is no network")
 
     def get_preview(self, _query):
         if self.allowed(ADMIN):
@@ -414,7 +435,7 @@ class Handler(BaseHTTPRequestHandler):
     GET = {
         "/api/auth/me": get_me, "/api/catalog": get_catalog, "/api/status": get_status, "/api/admin/cameras": get_cameras,
         "/api/admin/camera_snap.jpg": get_snapshot, "/api/admin/wifi": get_wifi, "/api/qr/wifi.png": get_wifi_code,
-        "/api/qr/url.png": get_address_code, "/preview.jpg": get_preview, "/stream.mjpg": get_stream,
+        "/api/qr/url.png": get_address_code, "/api/qr/other.png": get_other_code, "/preview.jpg": get_preview, "/stream.mjpg": get_stream,
     }
     # Who may post what. None: before signing in.
     POST = {

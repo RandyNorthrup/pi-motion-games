@@ -55,7 +55,7 @@ def auth(tmp_path):
 def phone(studio, auth, monkeypatch):
     """Opens a new phone, not signed in. Another address makes it a different one."""
     monkeypatch.setattr(web, "load_wifi_info", lambda: {
-        "ssid": "TestNet", "password": "example-password", "portal_url": "http://192.168.4.1", "eth_url": "http://192.168.88.2:8080", "ap_enabled": True})
+        "ssid": "TestNet", "password": "example-password", "portal_url": "http://192.168.4.1", "ap_enabled": True})
     running = web.start_studio_server(studio, catalog(), auth, port=0, host="127.0.0.1")
     yield lambda *address: Phone(running.server_port, *address)
     running.shutdown()
@@ -85,6 +85,26 @@ def test_any_unknown_address_leads_to_the_controls(phone):
         assert phone().get("/", host=own).code == 200
 
 
+def test_a_phone_stays_in_the_network_that_it_has_come_from(phone, monkeypatch):
+    network = {"ssid": "TestNet", "portal_url": "http://192.168.4.1", "ap_enabled": True}
+    monkeypatch.setattr(web, "load_wifi_info", lambda: {**network, "addresses": ["http://192.168.1.20", "http://10.0.0.2"]})
+    for own, address in {"192.168.1.20": "http://192.168.1.20", "10.0.0.2": "http://10.0.0.2", "192.168.4.1": "http://192.168.4.1", "192.0.2.5": "http://192.0.2.5:8080"}.items():
+        monkeypatch.setattr(web.Handler, "own", own)
+        assert phone().get("/", host="studio.example").headers["Location"] == f"{address}/?captive=1"
+
+
+def test_the_address_that_a_phone_has_used_is_never_led_away_from(phone, monkeypatch):
+    """There are networks with addresses of every kind. A page that leads to itself would never open."""
+    monkeypatch.setattr(web.Handler, "own", "203.0.113.5")
+    assert phone().get("/", host="203.0.113.5:8080").code == 200 and phone().get("/", host="203.0.113.6").code == 302
+
+
+def test_the_page_only_uses_the_address_that_it_has_come_from(phone):
+    for path in "/", "/portal.js", "/portal.css":
+        text = phone().get(path).content.decode().replace("http://www.w3.org", "").replace('replace("http://", "")', "")
+        assert "http://" not in text and "https://" not in text and "192.168" not in text, path
+
+
 def test_an_iphone_stays_connected_once_the_controls_are_open(phone):
     device = phone()
     assert device.get(APPLE, host="captive.apple.com").code == 302
@@ -102,7 +122,7 @@ def test_every_change_needs_a_session_a_role_and_a_token(phone, guest, path):
         assert guest.post(path).code == 403
 
 
-@pytest.mark.parametrize("path", ["/api/admin/cameras", "/api/admin/camera_snap.jpg", "/api/admin/wifi", "/api/qr/wifi.png", "/preview.jpg", "/stream.mjpg"])
+@pytest.mark.parametrize("path", ["/api/admin/cameras", "/api/admin/camera_snap.jpg", "/api/admin/wifi", "/api/qr/wifi.png", "/api/qr/other.png", "/preview.jpg", "/stream.mjpg"])
 def test_the_camera_and_the_wifi_password_are_only_for_the_admin(phone, guest, path):
     assert phone().get(path).code == 401
     assert guest.get(path).code == 403
@@ -133,6 +153,19 @@ def test_the_admin_can_set_everything_up(admin, studio, auth):
     assert admin.get("/api/qr/wifi.png").content.startswith(b"\x89PNG")
     assert admin.post("/api/admin/auth_settings", {"admin_password": "short"}).code == 400
     assert admin.post("/api/admin/auth_settings", {"player_pin": "4821"}).code == 200 and auth.player_pin_required
+
+
+def test_the_page_shows_a_code_for_every_network(admin, monkeypatch):
+    network = {"ssid": "TestNet", "password": "example-password", "portal_url": "http://192.168.4.1", "wifi": "Home"}
+    codes = "/api/qr/other.png", "/api/qr/wifi.png", "/api/qr/url.png"
+    for hotspot, addresses, address, other, there in (
+        (True, ["http://192.168.1.20"], "http://192.168.4.1", ["Home", "192.168.1.20"], [200, 200, 200]), (True, [], "http://192.168.4.1", None, [404, 200, 200]),
+        (False, ["http://192.168.1.20"], "http://192.168.1.20", None, [404, 404, 200]), (False, [], "", None, [404, 404, 404]),
+    ):
+        monkeypatch.setattr(web, "load_wifi_info", lambda wifi={**network, "ap_enabled": hotspot, "addresses": addresses}: wifi)
+        ways = admin.get("/api/admin/wifi").json
+        assert (ways["hotspot"], ways["address"], ways["other"]) == (hotspot, address, other)
+        assert [admin.get(path).code for path in codes] == there
 
 
 def test_the_first_password_leaves_the_screen_with_the_first_sign_in(phone, auth, studio):

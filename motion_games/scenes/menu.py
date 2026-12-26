@@ -5,21 +5,20 @@ import math
 import cv2
 import numpy as np
 
-from ..auth import load_wifi_info
 from ..engine.render import Texture
 from ..gfx import ASSETS_DIR, Sheet
 from ..navigation import NIGHT, Spot, card, progress, stay
-from ..overlays import code_texture, portal_address
-from ..qr_util import build_wifi_qr_payload
+from ..network import other_way
+from ..overlays import code_pictures
 from ..saver import Saver
 from ..stage import BLUE, FEET, GOLD, HAND, RED, WHITE, H, Scene, W, bounce, clamp, ease
 from ..turns import ANIMALS, animal
 
 PITCH, PICTURE, ROW = 259, 232, 318     # distance and size of the cards, and the middle of their row
+PHONES = 622                            # the middle of the plate that shows how to use a phone
 ON_PAGE, COLUMNS = 4, 8                 # cards on a page, and pictures side by side in the texture
 FLIP = 7.0                              # seconds until the next page while nobody is there
 TEAMS_WAIT = 9.0
-ASK = 5.0                               # seconds between two looks at the network
 SAVER = 180.0                           # seconds without anybody until the screen saver comes
 ORDER = ("games", "nature", "world", "music", "pets")
 SOFT = (206, 198, 240)
@@ -42,8 +41,7 @@ class Menu(Scene):
         self.entries = sorted((cls for cls in SCENES.values() if cls.category in ORDER), key=lambda cls: ORDER.index(cls.category))
         self.pictures = self._pictures([cls.id for cls in self.entries])
         self.number = {cls.id: i for i, cls in enumerate(self.entries)}
-        self.wifi, self.code, self.asked = None, None, -1e9
-        self._ask()
+        self.ways, self.codes, self.kept = None, {}, None   # how phones get here, and the finished drawing of that
         self.shown, self.page, self.surface = self.entries, 0, None
         self.cards = [Spot(W / 2 + (i - 1.5) * PITCH, ROW, 246, 316) for i in range(ON_PAGE)]
         self.arrows = [Spot(56, ROW, 104, 330, 0.7, again=True), Spot(W - 56, ROW, 104, 330, 0.7, again=True)]
@@ -54,13 +52,6 @@ class Menu(Scene):
         self.saving, self.awake = 0.0, 1.0      # seconds of the screen saver, and since its end
         self.saver = Saver(self.ren)
         self.way = 1
-
-    def _ask(self):
-        """The hotspot comes and goes while the menu is on. The code then leads to the Wi-Fi, or straight to the page."""
-        self.asked, wifi = self.age, load_wifi_info()
-        if wifi != self.wifi:
-            self.wifi = wifi
-            self.code = code_texture(self.ren, build_wifi_qr_payload(wifi["ssid"], wifi.get("password", "")) if wifi.get("ap_enabled") else portal_address(wifi))
 
     def _pictures(self, names):
         """A square of every card, with round corners, side by side in one texture."""
@@ -108,8 +99,6 @@ class Menu(Scene):
             self.surface, self.page = room.view_mode, 0
             self.shown = [cls for cls in self.entries if cls.suits(room.view_mode)]
         self.since, self.slid, self.quiet = self.since + dt, self.slid + dt, self.quiet + dt
-        if self.age - self.asked > ASK:
-            self._ask()
         if room.absent < 1.5:
             self.quiet = 0.0
         self._rest(dt, room)
@@ -181,7 +170,7 @@ class Menu(Scene):
         light = min(1.0, seconds / 3)
         self.saver.draw(seconds, light)
         if not room.touch or room.problem:
-            text = "Pick a game on your phone!" if room.code else ""
+            text = "Pick a game on your phone!" if self._by_phone(room) else ""
         else:
             text = "Step in and play!"
         if text:
@@ -207,8 +196,8 @@ class Menu(Scene):
         else:
             self._teams()
             self._arrow(self.arrows[0], math.pi)
-        if room.code and self.code is not None:
-            self._connect()
+        if room.code and room.ways is not None:
+            self._connect(room.ways)
 
     def _heading(self, room):
         gfx, sign = self.gfx, FEET if room.view_mode == "floor" else HAND
@@ -219,7 +208,7 @@ class Menu(Scene):
         elif room.invited is not None:
             title, how, color = f"{animal(room.invited)}, it is your turn!", "Pick a game on your phone" + (", or right here" if room.touch and not room.problem else ""), GOLD
         elif room.problem or not room.touch:
-            title, how, color = "Pick a game on your phone!" if room.code else "The next game starts soon!", room.problem, (255, 176, 120)
+            title, how, color = "Pick a game on your phone!" if self._by_phone(room) else "The next game starts soon!", room.problem, (255, 176, 120)
         else:
             title = "Pick a game!"
         gfx.text(title, W / 2, 56, 68, GOLD, fit=1000)
@@ -276,21 +265,51 @@ class Menu(Scene):
         alpha = min(1.0, t * 3, (FLIP - 2 - t) * 3)
         self.fx.ui.draw(FEET if room.view_mode == "floor" else HAND, spot.x + (1 - come) * 160, spot.y + 40 + (1 - come) * 170, 150, alpha=alpha)
 
-    def _connect(self):
-        """How to use a phone instead."""
-        gfx, y, modules = self.gfx, 622, self.code.width
-        side = modules * max(3, 145 // modules)  # whole pixels keep the code sharp
-        gfx.plate(W / 2, y, 860, 168, NIGHT, 0.9, 40)
-        gfx.plate(W / 2 - 334, y, side + 4, side + 4, WHITE, 1.0, 10, shadow=False)
-        gfx.draw(self.code, W / 2 - 334, y, side, side)
-        gfx.text("Or play with your phone", W / 2 - 230, y - 38, 42, GOLD, align=0, fit=620)
-        if self.wifi.get("ap_enabled"):
-            lines = "Point its camera at the code and join the Wi-Fi.", "The games open by themselves."
+    # -- phones -----------------------------------------------------------------------
+    @staticmethod
+    def _by_phone(room):
+        """Whether a phone can get here."""
+        return room.code and room.ways is not None and bool(room.ways.page)
+
+    def _connect(self, ways):
+        """How to use a phone instead. This is there all the time, so it is only put together when the network has changed."""
+        if ways is self.ways:
+            self.ren.repeat(self.kept)
+            return
+        self.ways, self.codes = ways, code_pictures(self.ren, ways, self.codes)
+        self.kept = self.ren.keep(self._ways_in)
+
+    def _ways_in(self):
+        ways = self.ways
+        if None in self.codes.values():
+            return  # without the qrcode package
+        if ways.near:
+            self.gfx.plate(W / 2, PHONES, 1200, 168, NIGHT, 0.9, 40)
+            self._way_in(ways.near, 60, f"Phone in {other_way(ways.wifi)[0]}", ("Point its camera at this code.", "The games open."), 360)
+            self._way_in(ways.join, 640, "Any other phone", ("Point its camera at this code and", "join the Wi-Fi. The games open."), 380)
+            return
+        self.gfx.plate(W / 2, PHONES, 860, 168, NIGHT, 0.9, 40)
+        title, network = "Or play with your phone", ways.wifi.get("wifi")
+        if ways.join:
+            self._way_in(ways.join, W / 2 - 416, title, ("Point its camera at the code and join the Wi-Fi.", "The games open by themselves."), 620)
+        elif ways.page:
+            self._way_in(ways.page, W / 2 - 416, title, ("Point its camera at the code.", f"It has to be in the same Wi-Fi: {network}" if network else "It has to be in the same network."), 620)
         else:
-            network = self.wifi.get("wifi")
-            lines = "Point its camera at the code.", f"It has to be in the same Wi-Fi: {network}" if network else "It has to be in the same network."
-        gfx.text(lines[0], W / 2 - 230, y + 10, 28, edge=None, align=0, fit=620)
-        gfx.text(lines[1], W / 2 - 230, y + 46, 28, SOFT, edge=None, align=0, fit=620)
+            self._words(W / 2 - 380, "No network for phones", ("Connect a network cable or a Wi-Fi, or switch the hotspot on.", "The code to scan then appears here."), 760)
+
+    def _way_in(self, text, left, title, lines, wide):
+        """A code, and what to do with it."""
+        gfx, code = self.gfx, self.codes[text]
+        side = code.width * max(3, 145 // code.width)  # whole pixels keep the code sharp
+        gfx.plate(left + 82, PHONES, side + 4, side + 4, WHITE, 1.0, 10, shadow=False)
+        gfx.draw(code, left + 82, PHONES, side, side)
+        self._words(left + 186, title, lines, wide)
+
+    def _words(self, left, title, lines, wide):
+        gfx = self.gfx
+        gfx.text(title, left, PHONES - 38, 42, GOLD, align=0, fit=wide)
+        gfx.text(lines[0], left, PHONES + 10, 28, edge=None, align=0, fit=wide)
+        gfx.text(lines[1], left, PHONES + 46, 28, SOFT, edge=None, align=0, fit=wide)
 
 
 SCENES = (Menu,)

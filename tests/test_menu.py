@@ -7,7 +7,7 @@ import pytest
 from motion_games.app import Show
 from motion_games.engine.field import SHARED, Field
 from motion_games.navigation import Spot, WayOut, stay
-from motion_games.scenes import SCENES, menu as menu_scene
+from motion_games.scenes import SCENES
 from motion_games.scenes.menu import SAVER
 from motion_games.stage import H, Room, W
 
@@ -146,22 +146,38 @@ def look(gfx, scene, room):
     return seen
 
 
-def test_the_code_follows_the_network(menu, gfx, monkeypatch):
+def test_the_menu_has_a_code_for_every_network(menu, gfx, ways, monkeypatch):
     scene, room, wait = menu
-    network = {"ssid": "TestNet", "password": "example-password", "portal_url": "http://192.168.4.1", "eth_url": "http://192.168.1.20", "ap_enabled": True}
-    monkeypatch.setattr(menu_scene, "load_wifi_info", lambda: dict(network))
-    texts, make, said, text = [], menu_scene.code_texture, [], gfx.text
-    monkeypatch.setattr(menu_scene, "code_texture", lambda ren, words: texts.append(words) or make(ren, words))
+    said, text, reader, join = [], gfx.text, cv2.QRCodeDetector(), "WIFI:T:WPA;S:TestNet;P:example-password;;"
     monkeypatch.setattr(gfx, "text", lambda line, *rest, **more: (said.append(line), text(line, *rest, **more)))
-    wait(menu_scene.ASK * 2.5)
-    network |= {"ap_enabled": False, "wifi": "Home"}
-    wait(menu_scene.ASK * 2.5)
-    assert texts == ["WIFI:T:WPA;S:TestNet;P:example-password;;", "http://192.168.1.20"], "once for each change"
+    wait(0.5)
     room.code = True
-    gfx.ren.clear()
-    scene.draw(room)
-    gfx.ren.present()
-    assert "It has to be in the same Wi-Fi: Home" in said
+
+    def codes(now, *middles):
+        said.clear()
+        room.ways = now
+        for _ in range(2):  # the second time it repeats what it has drawn before
+            seen = look(gfx, scene, room)[540:704].astype(np.uint8)
+        return [reader.detectAndDecode(cv2.resize(np.ascontiguousarray(seen[:, x - 95:x + 95]), None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST))[0] for x in middles]
+
+    assert codes(ways(), 306) == [join] and said.count("Or play with your phone") == 1, "it is put together once"
+    assert codes(ways(addresses=["http://192.168.1.20"], wifi="Home"), 142, 722) == ["http://192.168.1.20", join]
+    assert "Phone in Home" in said and "Any other phone" in said
+    assert codes(ways(False, ["http://192.168.1.20"], "Home"), 306) == ["http://192.168.1.20"] and "It has to be in the same Wi-Fi: Home" in said
+    assert codes(ways(False), 306) == [""] and "No network for phones" in said
+
+
+def test_nobody_is_sent_to_a_phone_that_cannot_get_here(menu, gfx, ways, monkeypatch):
+    scene, room, wait = menu
+    said, text = [], gfx.text
+    monkeypatch.setattr(gfx, "text", lambda line, *rest, **more: (said.append(line), text(line, *rest, **more)))
+    room.code, room.touch = True, False
+    wait(0.5)
+    for now, title in (None, "The next game starts soon!"), (ways(False), "The next game starts soon!"), (ways(), "Pick a game on your phone!"):
+        said.clear()
+        room.ways = now
+        look(gfx, scene, room)
+        assert title in said
 
 
 def test_the_screen_saver_moves_and_is_dark(menu, gfx):

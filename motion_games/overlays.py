@@ -1,27 +1,14 @@
 """What the studio itself draws on top of a scene: messages, the pause sign and how to connect."""
 
-import time
-
 import numpy as np
 
-from .auth import load_wifi_info
 from .engine.render import Texture
 from .gfx import GOLD, INK, WHITE
-from .qr_util import build_wifi_qr_payload, make_qr_matrix
+from .network import other_way
 from .vision import SCREEN_H as H, SCREEN_W as W
 
 NIGHT = (24, 14, 58)
 SOFT = (206, 198, 240)
-
-
-def portal_address(wifi):
-    return wifi["portal_url"] if wifi.get("ap_enabled") else wifi["eth_url"]
-
-
-def other_way(wifi):
-    """(network, address) for phones that are not in the hotspot, or nothing if there is no such way."""
-    addresses = wifi.get("addresses") if wifi.get("ap_enabled") else None
-    return (wifi.get("wifi") or "the same network", addresses[0].replace("http://", "")) if addresses else None
 
 
 def same_network(wifi):
@@ -29,69 +16,89 @@ def same_network(wifi):
     return f"Your phone has to be in the same Wi-Fi: {wifi['wifi']}" if wifi.get("wifi") else "Your phone has to be in the same network."
 
 
-def code_texture(ren, text):
-    """The QR code of a text, one pixel for each of its squares. None without the qrcode package."""
-    modules = make_qr_matrix(text)
-    if modules is None:
+def bare(address):
+    """As people type it."""
+    return address.replace("http://", "")
+
+
+def code_pictures(ren, ways, before):
+    """{text: picture} of the codes, one pixel for each of their squares. Those of ``before`` stay. None without the qrcode package."""
+    return {text: before[text] if text in before else _picture(ren, squares) for text, squares in ways.codes.items()}
+
+
+def _picture(ren, squares):
+    if squares is None:
         return None
-    gray = np.where(modules, 24, 255).astype(np.uint8)
+    gray = np.where(squares, 24, 255).astype(np.uint8)
     return Texture.from_array(ren, np.repeat(gray[:, :, None], 3, axis=2), smooth=False)
 
 
 class ConnectCard:
-    """The two codes that bring a phone to the controls, or one while there is no hotspot."""
-
-    LOOK = 2.0  # seconds between two looks at the network, while the card is shown
+    """The codes that bring a phone to the controls. The address depends on the network of the phone: with a hotspot beside
+    another network there are three, one for phones in that network and two for all others. Without a hotspot there is one."""
 
     def __init__(self, gfx):
-        self.gfx = gfx
-        self.wifi, self.address, self.codes, self._looked = None, "", [], -1e9
-        self.picture, self.shown = None, None
+        self.gfx, self.codes = gfx, {}
+        self.wide, self.picture, self.shown = 980, None, None
 
-    def _look(self):
-        """The hotspot comes and goes, and so do the codes."""
-        now = time.monotonic()
-        if now - self._looked < self.LOOK:
-            return
-        self._looked, wifi = now, load_wifi_info()
-        if wifi != self.wifi:
-            self.wifi, self.address, self.shown = wifi, portal_address(wifi), None
-            texts = [build_wifi_qr_payload(wifi["ssid"], wifi.get("password", ""))] if wifi.get("ap_enabled") else []
-            self.codes = [code_texture(self.gfx.ren, text) for text in (*texts, self.address)]
-
-    def draw(self, first_password=""):
-        self._look()
+    def draw(self, ways, first_password=""):
         ren = self.gfx.ren
-        if self.shown != first_password:
+        if self.shown != (ways, first_password):
             # The card may stay for hours. As one finished picture it hardly costs the scene behind it anything.
-            self.picture, self.shown = self.picture or ren.target(W, H), first_password
+            self.picture, self.shown = self.picture or ren.target(W, H), (ways, first_password)
+            self.codes, self.wide = code_pictures(ren, ways, self.codes), 1200 if ways.near else 980
             ren.draw_to(self.picture, (0, 0, 0, 0))
-            self._paint(first_password)
+            self._paint(ways, first_password)
             ren.draw_to(None)
-        w, h = 1020, 640  # the plate and its shadow
+        w, h = self.wide + 40, 640  # the plate and its shadow
         ren.quad(self.picture.tex, W / 2, H / 2, w, h, uv=(0.5 - w / W / 2, 0.5 - h / H / 2, 0.5 + w / W / 2, 0.5 + h / H / 2))
 
-    def _paint(self, first_password):
+    def _paint(self, ways, first_password):
         gfx = self.gfx
-        gfx.plate(W / 2, H / 2, 980, 600, NIGHT, 1.0, 56)
-        gfx.text("Control the studio with your phone", W / 2, 112, 48, GOLD, fit=880)
-        hotspot, password, other = len(self.codes) == 2, self.wifi.get("password", ""), other_way(self.wifi)
-        page = "Open the controls", self.address.replace("http://", ""), f"In {other[0]}: {other[1]}" if other else ""
-        steps = (("1. Join the Wi-Fi", self.wifi["ssid"], f"Password: {password}" if password else ""), ("2. " + page[0], *page[1:])) if hotspot else (page,)
-        for x, code, (title, line, detail) in zip((W / 2 - 230, W / 2 + 230) if hotspot else (W / 2,), self.codes, steps, strict=True):
-            gfx.text(title, x, 176, 34)
-            gfx.plate(x, 342, 270, 270, WHITE, 1.0, 26)
-            if code is not None:
-                gfx.draw(code, x, 342, 250, 250)
-            gfx.text(line, x, 506, 32, edge=None, fit=420)
-            if detail:
-                gfx.text(detail, x, 546, 28, SOFT, edge=None, fit=420)
-        if not hotspot:
-            gfx.text(same_network(self.wifi), W / 2, 546, 28, SOFT, edge=None, fit=880)
+        gfx.plate(W / 2, H / 2, self.wide, 600, NIGHT, 1.0, 56)
+        gfx.text("Control the studio with your phone", W / 2, 106, 48, GOLD, fit=880)
+        if ways.near:
+            self._paint_both(ways)
+        elif ways.join:
+            self._paint_hotspot(ways, (W / 2 - 230, W / 2 + 230))
+        elif ways.page:
+            self._paint_code(ways.page, W / 2, "Open the controls", bare(ways.page), same_network(ways.wifi), wide=880)
+        else:
+            self._paint_nothing()
         if first_password:
-            gfx.text(f"First admin password: {first_password}", W / 2, 600, 34, GOLD, edge=None, fit=880)
-        elif hotspot:
-            gfx.text("The controls open by themselves after joining.", W / 2, 600, 28, SOFT, edge=None, fit=880)
+            gfx.text(f"First admin password: {first_password}", W / 2, 604, 34, GOLD, edge=None, fit=880)
+        elif ways.join:
+            gfx.text("The controls open by themselves after joining.", W / 2, 604, 28, SOFT, edge=None, fit=880)
+
+    def _paint_both(self, ways):
+        """Phones in the other network need one code, and all others the two on the right."""
+        gfx, (network, address) = self.gfx, other_way(ways.wifi)
+        for x, text, wide in ((235, f"Phone in {network}", 340), (835, "Any other phone", 740)):
+            gfx.text(text, x, 160, 34, GOLD, fit=wide)
+        gfx.rect(431, 146, 2, 414, SOFT, 0.35)
+        self._paint_code(ways.near, 235, "Open the controls", address, "Nothing else is needed.")
+        self._paint_hotspot(ways, (632, 1038))
+
+    def _paint_hotspot(self, ways, places):
+        wifi, password = ways.wifi, ways.wifi.get("password", "")
+        self._paint_code(ways.join, places[0], "1. Join the Wi-Fi", wifi["ssid"], f"Password: {password}" if password else "")
+        self._paint_code(ways.page, places[1], "2. Open the controls", bare(ways.page))
+
+    def _paint_code(self, text, x, title, line, detail="", *, wide=370):
+        gfx, code = self.gfx, self.codes[text]
+        gfx.text(title, x, 200, 30, fit=wide)
+        gfx.plate(x, 350, 260, 260, WHITE, 1.0, 26)
+        if code is not None:
+            gfx.draw(code, x, 350, 240, 240)
+        gfx.text(line, x, 508, 32, edge=None, fit=wide)
+        if detail:
+            gfx.text(detail, x, 548, 28, SOFT, edge=None, fit=wide)
+
+    def _paint_nothing(self):
+        gfx = self.gfx
+        gfx.text("There is no network at the moment.", W / 2, 300, 40, fit=880)
+        for number, line in enumerate(("Connect this Raspberry Pi with a network cable or a Wi-Fi,", "or switch its hotspot on. The code then appears here.")):
+            gfx.text(line, W / 2, 366 + number * 42, 30, SOFT, edge=None, fit=880)
 
 
 class Messages:
