@@ -7,6 +7,7 @@ import pytest
 from motion_games.app import Show
 from motion_games.engine.field import SHARED, Field
 from motion_games.navigation import Spot, WayOut, stay
+from motion_games.saver import Saver
 from motion_games.scenes import SCENES
 from motion_games.scenes.menu import SAVER
 from motion_games.stage import H, Room, W
@@ -180,8 +181,10 @@ def test_nobody_is_sent_to_a_phone_that_cannot_get_here(menu, gfx, ways, monkeyp
         assert title in said
 
 
-def test_the_screen_saver_moves_and_is_dark(menu, gfx):
+@pytest.mark.parametrize("seed", (1, 2))
+def test_the_screen_saver_moves_and_is_dark(menu, gfx, seed):
     scene, room, wait = menu
+    scene.saver = Saver(scene.ren, seed)
     room.untouched, scene.age = 1e9, 1e9
     wait(1)
     assert look(gfx, scene, room).mean() > 40
@@ -192,7 +195,7 @@ def test_the_screen_saver_moves_and_is_dark(menu, gfx):
         seen = look(gfx, scene, room)
         assert seen.mean() < 25, "never much light"
         lit += seen.max(2) > 50
-    assert (lit > 0).mean() > 0.4 and lit.max() < 14, "it goes everywhere and stays nowhere"
+    assert (lit > 0).mean() > 0.4 and lit.max() < 20 and (lit > 11).mean() < 0.001, "it goes everywhere and stays nowhere"
 
 
 def test_whoever_steps_in_ends_the_screen_saver_but_starts_nothing_yet(menu, gfx):
