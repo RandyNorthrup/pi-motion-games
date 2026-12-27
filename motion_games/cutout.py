@@ -27,7 +27,8 @@ WIDE, HIGH = 640, 360              # the camera picture on the display
 SMALL_W, SMALL_H = 128, 72         # the size of the mask
 SOMEBODY = 24                      # points of the small picture that make a person
 # The three planes of a camera picture, ready for the graphics chip: brightness, colors, and what cutout.c says about the edges.
-PICTURE = np.dtype([("light", "u1", (HIGH, WIDE)), ("colors", "u1", (HIGH // 2, WIDE // 2, 2)), ("edges", "u1", (SMALL_H, SMALL_W, 4))])
+PICTURE = np.dtype([("light", "u1", (HIGH, WIDE)), ("colors", "u1", (HIGH // 2, WIDE // 2, 2)), ("edges", "u1", (SMALL_H, SMALL_W, 4)),
+                    ("room", "u1", (SMALL_H, SMALL_W, 4))])
 
 
 class CutoutError(RuntimeError):
@@ -159,28 +160,45 @@ class Cutout:
         library.cut_new.restype, library.cut_new.argtypes = C.c_void_p, [C.c_void_p, C.c_int]
         library.cut_free.restype = library.cut_forget.restype = None
         library.cut_free.argtypes = library.cut_forget.argtypes = [C.c_void_p]
-        library.cut_look.argtypes = [C.c_void_p] * 4 + [C.c_int] * 4 + [C.c_void_p] * 4
+        library.cut_find.argtypes = [C.c_void_p] * 4 + [C.c_int] * 6 + [C.c_void_p]
+        library.cut_look.argtypes = [C.c_void_p] * 4 + [C.c_int] * 4 + [C.c_void_p] * 6
         weights = np.fromfile(WEIGHTS, "<f4")
         self.handle = library.cut_new(weights.ctypes.data, len(weights))
         if not self.handle:
             raise CutoutError("the engine does not start")
         self.people = np.zeros((SMALL_H, SMALL_W), np.uint8)  # where people are, from 0 to 255
-        self._place = (C.c_int * 5)()
         self.bright = 0.5                      # how bright the people are, from 0 to 1
+        self.calm = 1.0                        # less than 1 if the camera picture is noisy
+        self._facts = (C.c_int * 8)()
+        self._part = 0, SMALL_W                # where the network looks next
 
-    def look(self, planes, out):
-        """Find the people in a picture of three planes that ``fit``. ``out`` is a ``PICTURE`` that gets everything for the display.
+    @staticmethod
+    def _planes(planes):
+        light, blue, red = planes
+        return light.ctypes.data, blue.ctypes.data, red.ctypes.data, WIDE, HIGH, blue.shape[1], blue.shape[0]
+
+    def find(self, planes):
+        """First step: what the network says about three planes that ``fit``. May run while ``look`` works on the picture before."""
+        found = np.empty((SMALL_H, SMALL_W), np.uint8)
+        self.library.cut_find(self.handle, *self._planes(planes), *self._part, found.ctypes.data)
+        return found
+
+    def look(self, planes, out, found=None):
+        """Second step, for the same picture. ``out`` is a ``PICTURE`` that gets everything for the display.
 
         Returns the part of the picture that holds people as shares: left, top, right and bottom, or None if nobody is there.
         """
-        light, blue, red = planes
-        out["light"][...] = light
-        many = self.library.cut_look(self.handle, light.ctypes.data, blue.ctypes.data, red.ctypes.data, WIDE, HIGH, blue.shape[1], blue.shape[0],
-                                     out["colors"].ctypes.data, out["edges"].ctypes.data, self.people.ctypes.data, self._place)
+        if found is None:
+            found = self.find(planes)
+        out["light"][...] = planes[0]
+        many = self.library.cut_look(self.handle, *self._planes(planes), found.ctypes.data, out["colors"].ctypes.data, out["edges"].ctypes.data,
+                                     out["room"].ctypes.data, self.people.ctypes.data, self._facts)
+        left, top, right, bottom, bright, noise, *part = self._facts
+        self._part = tuple(part)
         if many < SOMEBODY:
             return None
-        left, top, right, bottom, bright = self._place
         self.bright += (bright / 255 - self.bright) * 0.05
+        self.calm = 1 / max(1.0, noise / 250)
         return max(0, left - 1) / SMALL_W, max(0, top - 1) / SMALL_H, min(SMALL_W, right + 1) / SMALL_W, min(SMALL_H, bottom + 1) / SMALL_H
 
     def forget(self):

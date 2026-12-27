@@ -40,7 +40,7 @@ class PlayerCamera:
         self.problem = ""                 # why nobody can be cut out
         self._open, self._news = True, threading.Condition()
         self._fresh = self._view = None   # what waits for the second thread, and for ``read``
-        self._decoders = [Decoder() for _ in range(3)]  # one unpacks, one is being cut, one is about to be
+        self._free = [Decoder() for _ in range(3)]  # one unpacks, one is about to be cut, one is being cut
         self._threads = [threading.Thread(target=self._guard, args=(work,), daemon=True, name=name)
                          for work, name in ((self._receive, "player camera"), (self._cut, "cutout"))]
         for thread in self._threads:
@@ -80,18 +80,21 @@ class PlayerCamera:
             self._close()
 
     def _receive(self):
-        turn = 0
         while self._open:
             ok, frame = self.capture.read()
             if not ok or frame is None:
                 return
             stamp = time.monotonic()
-            planes = self._planes(frame, self._decoders[turn % len(self._decoders)])
-            if planes is None:
-                continue                  # damaged
-            turn += 1
             with self._news:
-                self._fresh = stamp, planes
+                decoder = self._free.pop()
+            planes = self._planes(frame, decoder)
+            with self._news:
+                if planes is None:        # damaged
+                    self._free.append(decoder)
+                    continue
+                if self._fresh is not None:
+                    self._free.append(self._fresh[2])
+                self._fresh = stamp, planes, decoder
                 self._news.notify_all()
 
     @staticmethod
@@ -114,15 +117,16 @@ class PlayerCamera:
                 self._news.wait_for(lambda: self._fresh is not None or not self._open)
                 if not self._open:
                     return
-                (stamp, planes), self._fresh = self._fresh, None
+                (stamp, planes, decoder), self._fresh = self._fresh, None
             people = None
             planes = fit(planes)
             if engine is not None:
                 place = engine.look(planes, self.paper())
-                self.show(place=place, stamp=stamp, flip=self.flip, bright=engine.bright)
+                self.show(place=place, stamp=stamp, flip=self.flip, bright=engine.bright, calm=engine.calm)
                 people = engine.people.copy()
             view = self._small(stamp, planes, people)
             with self._news:
+                self._free.append(decoder)
                 self._view = view
                 self._news.notify_all()
 

@@ -125,7 +125,7 @@ class Shader:
         self._check(gl.glGetProgramiv, gl.glGetProgramInfoLog, self.program, G.LINK_STATUS)
         self._locations = {}
         gl.glUseProgram(self.program)
-        for unit in range(4):
+        for unit in range(5):
             gl.glUniform1i(self.location(f"t{unit}"), unit)
 
     @staticmethod
@@ -508,7 +508,7 @@ class Renderer:
         self._quad_colors[first:first + n] = self.tint(n, color, alpha, 0.0)
 
     def fullscreen(self, shader, *textures, blend=False, rows=(0.0, 1.0), **uniforms):
-        """Run a full-screen effect over up to four textures, or only between two ``rows`` (0 top, 1 bottom)."""
+        """Run a full-screen effect over up to five textures, or only between two ``rows`` (0 top, 1 bottom)."""
         self._note(_FULL, shader, self._sources(textures), blend, {**uniforms, "u_rows": rows})
 
     def backdrop(self, tex, tint=(1.0, 1.0, 1.0), rows=(0.0, 1.0)):
