@@ -346,6 +346,12 @@ class Renderer:
         self._waiting.append([target, clear, []])
         self._last = None
 
+    def echo(self, target):
+        """Repeat what is on the display so far on an offscreen target, usually a tiny one that shows the light of a scene."""
+        so_far = [command for place, _, commands in self._waiting if place is None for command in commands]
+        self._waiting += [target, self._background, self._shown + so_far], [None, None, []]
+        self._last = None
+
     def discard(self, names, framebuffer=False):
         (self._dead_targets if framebuffer else self._dead).extend(names)
 

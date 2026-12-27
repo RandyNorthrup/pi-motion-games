@@ -13,6 +13,7 @@ import pygame
 from .calibration import SCREEN_POINTS
 from .engine.render import FEW, Region, Renderer, Texture, corners, each, each_color
 from .letters import Letters
+from .mirror import Mirror, People
 from .vision import SCREEN_H, SCREEN_W
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
@@ -106,7 +107,7 @@ class GfxEngine:
         self._images = weakref.WeakValueDictionary()
         self._layout = json.loads((ASSETS_DIR / "sheets.json").read_text(encoding="utf-8"))
         self.letters = Letters(self.ren, ASSETS_DIR / "fonts")
-        self._mirror = None
+        self.players = Mirror(self.ren)
         self.hands = None  # those who play by touch or with a controller (hands.py), as soon as somebody asks for them
         self._build_shapes()
 
@@ -248,13 +249,12 @@ class GfxEngine:
         patches(sheet, x, y, word.face, color, alpha, scale)
 
     # -- shared overlays ----------------------------------------------------------------
-    def mirror(self, rgb, alpha):
-        """Blend the player-facing camera over the scene."""
-        if self._mirror is None or (self._mirror.height, self._mirror.width) != rgb.shape[:2]:
-            self._mirror = Texture.from_array(self.ren, rgb)
+    def mirror(self, players, alpha):
+        """Show the players in the scene: ``People``, or the picture of their room, which gets ``alpha``."""
+        if isinstance(players, People):
+            self.players.draw(players)
         else:
-            self._mirror.update(rgb)
-        self.draw(self._mirror, SCREEN_W / 2, SCREEN_H / 2, SCREEN_W, SCREEN_H, alpha=alpha)
+            self.players.room(players, alpha)
 
     def draw_alignment_grid(self, blobs):
         for i in range(5):

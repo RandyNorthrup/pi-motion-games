@@ -687,7 +687,8 @@ static void net_run(Net *n, const uint8_t *rgb, uint8_t *mask) {
 }
 
 /* -- the room ----------------------------------------------------------------------------------------------- */
-enum { W = 256, H = 144, N = W * H };
+enum { NET_W = 256, NET_H = 144, NET_N = NET_W * NET_H };       /* what the network sees */
+enum { W = NET_W / 2, H = NET_H / 2, N = W * H };               /* everything else. The edges come from the large picture */
 typedef struct {
     Net *net;
     int pictures;                               /* since the camera has started */
@@ -695,9 +696,10 @@ typedef struct {
     float *y, *cb, *cr;                         /* the small picture */
     float *room_y, *room_cb, *room_cr, *known;  /* what the empty room looks like, and how well that is known */
     float *before, *calm, *mask;                /* the last brightness, for how many pictures it stays, the last mask */
+    float *alone;                               /* for how many pictures something is there that the network does not take for a person */
     float *p, *other, *near, *box[6];
-    uint8_t rgb[N * 3], found[N], part[N / 4];
-    int todo[N / 4];
+    uint8_t rgb[NET_N * 3], found[NET_N], part[N];
+    int todo[N];
 } Cut;
 
 ALWAYS float least(float a, float b) { return a < b ? a : b; }
@@ -705,26 +707,22 @@ ALWAYS float most(float a, float b) { return a > b ? a : b; }
 /* From 0 at ``low`` to 1 at ``low + 1 / slope``, softly. */
 ALWAYS float ease(float x, float low, float slope) { x = least(most((x - low) * slope, 0.f), 1.f); return x * x * (3.f - 2.f * x); }
 
-/* A plane in the size W x H. Each point is the average of those that it covers. */
-static void shrink(const uint8_t *from, int w, int h, float *to) {
-    uint16_t line[4096];
-    uint32_t sum[4097];
-    int left[W + 1];
-    for (int x = 0; x <= W; x++) left[x] = x * w / W;
-    for (int y = 0; y < H; y++) {
-        int top = y * h / H, end = (y + 1) * h / H;
-        if (end == top) end++;
-        memset(line, 0, w * sizeof *line);
-        for (int r = top; r < end; r++) {
-            const uint8_t *p = from + (long)r * w;
-            for (int x = 0; x < w; x++) line[x] += p[x];
-        }
-        sum[0] = 0;
-        for (int x = 0; x < w; x++) sum[x + 1] = sum[x] + line[x];
-        for (int x = 0; x < W; x++, to++) {
-            int a = left[x], b = left[x + 1] > a ? left[x + 1] : a + 1;
-            *to = (float)(sum[b] - sum[a]) / ((b - a) * (end - top));
-        }
+/* Row ``y`` of a plane in the size ``tw`` x ``th``. Each point is the average of those that it covers. */
+static void shrink(const uint8_t *from, int w, int h, uint8_t *to, int tw, int th, int y) {
+    uint16_t line[2049];
+    int top = y * h / th, end = (y + 1) * h / th;
+    if (end == top) end++;
+    memset(line, 0, sizeof line);
+    for (int r = top; r < end; r++) {
+        const uint8_t *p = from + (long)r * w;
+        for (int x = 0; x < w; x++) line[x] += p[x];
+    }
+    uint32_t share[17] = {0};
+    for (int i = 1; i < 17; i++) share[i] = 65536 / (i * (end - top));
+    for (int x = 0, a = 0, at = 0; x < tw; x++) {
+        uint32_t all = line[a++], many = 1;
+        for (at += w; a * tw < at; a++, many++) all += line[a];
+        to[x] = (uint8_t)((all * share[many & 15] + 32768) >> 16);
     }
 }
 
@@ -744,31 +742,27 @@ static void blur(const float *from, float *to, int r) {
     }
 }
 
-/* Marks in ``part`` (half the size) what hangs together with somebody the network is sure of. */
+/* Marks in ``part`` what hangs together with somebody the network is sure of, and is no further away than an arm is long. */
 static void connect(Cut *c, const float *differs) {
-    enum { HW = W / 2, HH = H / 2, SOME = 1, SURE = 2, SEEN = 4 };
-    static const int step[4] = {-1, 1, -HW, HW};
-    uint8_t at[N / 4] = {0}, *part = c->part;
+    enum { SOME = 1, SURE = 2, SEEN = 4, ARM = 30 };
+    static const int step[4] = {-1, 1, -W, W};
+    uint8_t at[N + 2 * W + 2] = {0}, *in = at + W + 1, *part = c->part;
     int many = 0;
-    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
-        float m = c->p[y * W + x];
-        at[y / 2 * HW + x / 2] |= (m > .5f || differs[y * W + x] > .4f) * SOME | (m > .6f) * SURE;
-    }
-    memset(part, 0, N / 4);                     /* the way leads over gaps, so each place includes its neighbors */
-    for (int y = 1; y < HH - 1; y++) for (int x = 1, i = y * HW + 1; x < HW - 1; x++, i++)
-        part[i] = (at[i - HW - 1] | at[i - HW] | at[i - HW + 1] | at[i - 1] | at[i] | at[i + 1] | at[i + HW - 1] | at[i + HW] | at[i + HW + 1]) & SOME;
-    for (int y = 0; y < HH; y++) for (int x = 0; x < HW; x += (y == 0 || y == HH - 1) ? 1 : HW - 1) part[y * HW + x] = at[y * HW + x] & SOME;
-    for (int i = 0; i < N / 4; i++) if (at[i] & SURE) { part[i] |= SEEN; c->todo[many++] = i; }
-    while (many) {
-        int i = c->todo[--many], x = i % HW;
+    for (int i = 0; i < N; i++) in[i] = (uint8_t)((c->p[i] > .5f || differs[i] > .4f) | (c->p[i] > .6f) << 1);
+    /* The way leads over gaps, so each place includes its neighbors. */
+    for (int i = 0; i < N; i++) part[i] = (in[i - W - 1] | in[i - W] | in[i - W + 1] | in[i - 1] | in[i] | in[i + 1] | in[i + W - 1] | in[i + W] | in[i + W + 1]) & SOME;
+    for (int i = 0; i < N; i++) if (in[i] & SURE) { part[i] |= SEEN; c->todo[many++] = i; }
+    for (int next = 0, far = 0, ring = many; next < many && far < ARM; next++) {
+        int i = c->todo[next];
+        if (next == ring) { far++; ring = many; }
         for (int j = 0; j < 4; j++) {
             int k = i + step[j];
-            if (k < 0 || k >= N / 4 || (j == 0 && x == 0) || (j == 1 && x == HW - 1) || part[k] != SOME) continue;
+            if (k < 0 || k >= N || part[k] != SOME) continue;
             part[k] |= SEEN;
             c->todo[many++] = k;
         }
     }
-    for (int i = 0; i < N / 4; i++) part[i] = part[i] & SEEN ? 1 : 0;
+    for (int i = 0; i < N; i++) part[i] = part[i] >> 2;
 }
 
 /* Joins the opinion of the network, in ``p``, with what is different from the empty room. The result is in ``mask``. */
@@ -789,19 +783,21 @@ static void compare(Cut *c) {
     connect(c, differs);
     float people = 0.f, more = 0.f;
     float *restrict extra = c->box[0];
-    for (int r = 0; r < H; r++) {
-        const uint8_t *part = c->part + r / 2 * (W / 2);
-        for (int x = 0; x < W; x++) extra[r * W + x] = part[x / 2];
-    }
     for (int i = 0; i < N; i++) {
-        extra[i] *= differs[i];
+        extra[i] = differs[i] * c->part[i];
         people += p[i] > .5f ? 1.f : 0.f;
         more += extra[i] > .5f ? 1.f : 0.f;
     }
+    /* A hand does not stay for long in one place without being seen. Then it is a thing that has been moved, or a door. */
+    float *restrict alone = c->alone;
+    for (int i = 0; i < N; i++) {
+        alone[i] = extra[i] > .3f && p[i] < .2f ? alone[i] + 1.f : 0.f;
+        extra[i] *= ease(alone[i], 12.f, -1.f / 6);
+    }
     /* So much at once is no hand. Somebody has moved the camera, or a lamp. */
-    const float trust = more > 1.5f * people + 400.f ? 0.f : 1.f, settled = least(1.f, c->pictures / 60.f);
+    const float trust = more > .7f * people + 80.f ? 0.f : 1.f, settled = least(1.f, c->pictures / 60.f);
     for (int i = 0; i < N; i++) near[i] = most(differs[i], 1.f - known[i]);
-    blur(near, c->box[1], 2);
+    blur(near, c->box[1], 1);
     float *restrict around = c->box[1], *restrict join = c->box[2];
     for (int i = 0; i < N; i++) {
         float m = p[i];
@@ -811,7 +807,7 @@ static void compare(Cut *c) {
         join[i] = m * (1.f - (1.f - ease(around[i], .05f, 1.f / .3f)) * (1.f - ease(m, .6f, 1.f / .35f)));
     }
     /* Small holes */
-    blur(join, c->box[1], 3);
+    blur(join, c->box[1], 1);
     for (int i = 0; i < N; i++) join[i] = most(join[i], ease(around[i], .55f, 1.f / .25f));
     /* What stays the same keeps its mask. That takes the flicker out of the edges, and leaves no trail behind a movement. */
     float *restrict before = c->before, *restrict calm = c->calm;
@@ -822,10 +818,10 @@ static void compare(Cut *c) {
         calm[i] = change < 4.f ? least(calm[i] + 1.f, 250.f) : 0.f;
         before[i] = y[i];
     }
-    /* Learn the room, but not close to somebody. What lies still although it differs is a thing that has been moved. */
-    blur(near, c->box[1], 2);
+    /* Learn the room, but not close to somebody. */
+    blur(near, c->box[1], 1);
     for (int i = 0; i < N; i++) {
-        float still = calm[i] > 15.f && p[i] < .3f && extra[i] > .3f ? 1.f : 0.f;
+        float still = alone[i] > 11.f && calm[i] > 2.f ? 1.f : 0.f;
         float learn = (around[i] < .05f && calm[i] >= 3.f) || (calm[i] > 150.f && p[i] < .7f) || still > 0.f ? 1.f : 0.f;
         float fast = known[i] < .7f || still > 0.f ? 1.f : 0.f, share = learn * most(.06f, fast * .3f), step = fast > 0.f ? 255.f : 1.f;
         ry[i] += least(most((y[i] - ry[i]) * share, -step), step);
@@ -839,7 +835,7 @@ static void compare(Cut *c) {
  * mask is a straight line of the brightness: mask = first + (second - 128) / 8 * (brightness - third). The brightness comes
  * from the large picture, so its edges become the edges of the mask (a guided filter). The fourth is the mask, very soft. */
 static void refine(Cut *c, uint8_t *to) {
-    enum { AROUND = 3 };
+    enum { AROUND = 1 };
     const float *restrict y = c->y, *restrict mask = c->mask;
     float *restrict a = c->near, *restrict b = c->other, **box = c->box;
     for (int i = 0; i < N; i++) { a[i] = y[i] * (1.f / 255); }
@@ -856,8 +852,8 @@ static void refine(Cut *c, uint8_t *to) {
     blur(a, box[4], AROUND);
     blur(b, box[5], AROUND);
     const float *restrict slope = box[4], *restrict start = box[5];
-    blur(mask, box[2], 9);
-    blur(box[2], box[3], 9);
+    blur(mask, box[2], 5);
+    blur(box[2], box[3], 5);
     const float *restrict soft = box[3];
     for (int i = 0; i < N; i++) {
         float s = least(most(slope[i], -15.9f), 15.9f);
@@ -880,14 +876,15 @@ API void cut_forget(Cut *c) {
     memset(c->known, 0, N * sizeof(float));
     memset(c->mask, 0, N * sizeof(float));
     memset(c->calm, 0, N * sizeof(float));
+    memset(c->alone, 0, N * sizeof(float));
     c->pictures = 0;
 }
 
 API Cut *cut_new(const float *weights, int count) {
     Cut *c = calloc(1, sizeof *c);
     if (!c) return NULL;
-    c->net = net_new(weights, count, W, H);
-    float **all[] = {&c->y, &c->cb, &c->cr, &c->room_y, &c->room_cb, &c->room_cr, &c->known, &c->before, &c->calm, &c->mask, &c->p, &c->other, &c->near,
+    c->net = net_new(weights, count, NET_W, NET_H);
+    float **all[] = {&c->y, &c->cb, &c->cr, &c->room_y, &c->room_cb, &c->room_cr, &c->known, &c->before, &c->calm, &c->alone, &c->mask, &c->p, &c->other, &c->near,
                      &c->box[0], &c->box[1], &c->box[2], &c->box[3], &c->box[4], &c->box[5]};
     enum { PLANES = sizeof all / sizeof *all, ROW = N + 80 };   /* planes at the same place of the cache would push each other out */
     c->memory = c->net ? room(c->net, (long)PLANES * ROW) : NULL;
@@ -899,17 +896,38 @@ API Cut *cut_new(const float *weights, int count) {
 
 /* A camera picture in three planes, brightness ``w`` x ``h`` and colors ``cw`` x ``ch``.
  * ``colors`` gets both colors side by side at half the size, ``edges`` what ``refine`` says, ``people`` the mask, and
- * ``place`` the left, top, right and bottom of the people. Returns how many points of the small picture are people. */
+ * ``place`` the left, top, right and bottom of the people, and how bright they are. Returns how many points of the small picture are people. */
 API int cut_look(Cut *c, const uint8_t *y, const uint8_t *cb, const uint8_t *cr, int w, int h, int cw, int ch, uint8_t *colors, uint8_t *edges, uint8_t *people, int *place) {
-    if (w > 4096 || cw * 2 < w || w < W || h < H || cw < W || ch * 2 < h) return -1;
-    shrink(y, w, h, c->y);
-    shrink(cb, cw, ch, c->cb);
-    shrink(cr, cw, ch, c->cr);
-    for (int i = 0; i < N; i++) {
-        float l = c->y[i] + .5f, u = c->cb[i] - 128.f, v = c->cr[i] - 128.f;
-        c->rgb[3 * i] = (uint8_t)least(most(l + 1.402f * v, 0.f), 255.f);
-        c->rgb[3 * i + 1] = (uint8_t)least(most(l - .344136f * u - .714136f * v, 0.f), 255.f);
-        c->rgb[3 * i + 2] = (uint8_t)least(most(l + 1.772f * u, 0.f), 255.f);
+    if (w > 1920 || w < NET_W || h < NET_H || cw * 2 < w || ch * 2 < h || cw > w || ch > h) return -1;
+    for (int r = 0; r < H; r++) {
+        uint8_t l[2][NET_W], u[W], v[W];
+        int16_t red[NET_W], green[NET_W], blue[NET_W];
+        shrink(y, w, h, l[0], NET_W, NET_H, 2 * r);
+        shrink(y, w, h, l[1], NET_W, NET_H, 2 * r + 1);
+        shrink(cb, cw, ch, u, W, H, r);
+        shrink(cr, cw, ch, v, W, H, r);
+        for (int x = 0; x < W; x++) {
+            int16_t a = u[x] - 128, b = v[x] - 128;
+            red[2 * x] = red[2 * x + 1] = (int16_t)((179 * b) >> 7);
+            green[2 * x] = green[2 * x + 1] = (int16_t)((-44 * a - 91 * b) >> 7);
+            blue[2 * x] = blue[2 * x + 1] = (int16_t)((227 * a) >> 7);
+        }
+        for (int i = 0; i < 2; i++) {
+            uint8_t *restrict rgb = c->rgb + (2 * r + i) * NET_W * 3;
+            const uint8_t *restrict p = l[i];
+            for (int x = 0; x < NET_W; x++) {
+                int16_t f = p[x] + red[x], g = p[x] + green[x], b = p[x] + blue[x];
+                rgb[3 * x] = (uint8_t)(f < 0 ? 0 : f > 255 ? 255 : f);
+                rgb[3 * x + 1] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
+                rgb[3 * x + 2] = (uint8_t)(b < 0 ? 0 : b > 255 ? 255 : b);
+            }
+        }
+        float *restrict my = c->y + r * W, *restrict mu = c->cb + r * W, *restrict mv = c->cr + r * W;
+        for (int x = 0; x < W; x++) {
+            my[x] = .25f * (l[0][2 * x] + l[0][2 * x + 1] + l[1][2 * x] + l[1][2 * x + 1]);
+            mu[x] = u[x];
+            mv[x] = v[x];
+        }
     }
     const int down = ch / (h / 2), across = cw / (w / 2);
     for (int r = 0; r < h / 2; r++) {
@@ -919,11 +937,16 @@ API int cut_look(Cut *c, const uint8_t *y, const uint8_t *cb, const uint8_t *cr,
         colors += w / 2 * 2;
     }
     net_run(c->net, c->rgb, c->found);
-    for (int i = 0; i < N; i++) c->p[i] = c->found[i] * (1.f / 255);
+    for (int r = 0; r < H; r++) {
+        const uint8_t *p = c->found + 2 * r * NET_W, *q = p + NET_W;
+        for (int x = 0; x < W; x++) c->p[r * W + x] = (p[2 * x] + p[2 * x + 1] + q[2 * x] + q[2 * x + 1]) * (1.f / 1020);
+    }
     if (!c->pictures++) { memcpy(c->before, c->y, N * sizeof(float)); memcpy(c->mask, c->p, N * sizeof(float)); }
     compare(c);
     refine(c, edges);
     int many = 0, left = W, top = H, right = 0, bottom = 0;
+    float bright = 0.f, all = 1.f;
+    for (int i = 0; i < N; i++) { bright += c->mask[i] * c->y[i]; all += c->mask[i]; }
     for (int r = 0, i = 0; r < H; r++) {
         int first = W, last = -1;
         for (int x = 0; x < W; x++, i++) {
@@ -937,6 +960,6 @@ API int cut_look(Cut *c, const uint8_t *y, const uint8_t *cb, const uint8_t *cr,
         if (top == H) top = r;
         bottom = r + 1;
     }
-    place[0] = left; place[1] = top; place[2] = right; place[3] = bottom;
+    place[0] = left; place[1] = top; place[2] = right; place[3] = bottom; place[4] = (int)(bright / all);
     return many;
 }

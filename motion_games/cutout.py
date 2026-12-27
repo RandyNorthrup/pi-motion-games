@@ -24,8 +24,8 @@ SOURCE = Path(__file__).with_name("cutout.c")
 WEIGHTS = Path(__file__).with_name("assets") / "person.bin"
 CACHE = Path.home() / ".cache" / "motion_games"
 WIDE, HIGH = 640, 360              # the camera picture on the display
-SMALL_W, SMALL_H = 256, 144        # what the network looks at
-SOMEBODY = 90                      # points of the small picture that make a person
+SMALL_W, SMALL_H = 128, 72         # the size of the mask
+SOMEBODY = 24                      # points of the small picture that make a person
 # The three planes of a camera picture, ready for the graphics chip: brightness, colors, and what cutout.c says about the edges.
 PICTURE = np.dtype([("light", "u1", (HIGH, WIDE)), ("colors", "u1", (HIGH // 2, WIDE // 2, 2)), ("edges", "u1", (SMALL_H, SMALL_W, 4))])
 
@@ -52,7 +52,7 @@ def build():
         return library
     CACHE.mkdir(parents=True, exist_ok=True)
     fresh = library.with_name(f"{os.getpid()}-{library.name}")
-    command = [_compiler(), "-O3", "-funsafe-math-optimizations", "-fno-math-errno", "-shared", str(SOURCE), "-o", str(fresh)]
+    command = [_compiler(), "-O3", "-funsafe-math-optimizations", "-fno-math-errno", "-ffinite-math-only", "-shared", str(SOURCE), "-o", str(fresh)]
     if sys.platform != "win32":
         command += ["-fPIC", "-fvisibility=hidden", "-lm"]
     log.info("building %s", SOURCE.name)
@@ -165,7 +165,8 @@ class Cutout:
         if not self.handle:
             raise CutoutError("the engine does not start")
         self.people = np.zeros((SMALL_H, SMALL_W), np.uint8)  # where people are, from 0 to 255
-        self._place = (C.c_int * 4)()
+        self._place = (C.c_int * 5)()
+        self.bright = 0.5                      # how bright the people are, from 0 to 1
 
     def look(self, planes, out):
         """Find the people in a picture of three planes. ``out`` is a ``PICTURE`` that gets everything for the display.
@@ -178,8 +179,9 @@ class Cutout:
                                      out["colors"].ctypes.data, out["edges"].ctypes.data, self.people.ctypes.data, self._place)
         if many < SOMEBODY:
             return None
-        left, top, right, bottom = self._place
-        return max(0, left - 2) / SMALL_W, max(0, top - 2) / SMALL_H, min(SMALL_W, right + 2) / SMALL_W, min(SMALL_H, bottom + 2) / SMALL_H
+        left, top, right, bottom, bright = self._place
+        self.bright += (bright / 255 - self.bright) * 0.05
+        return max(0, left - 1) / SMALL_W, max(0, top - 1) / SMALL_H, min(SMALL_W, right + 1) / SMALL_W, min(SMALL_H, bottom + 1) / SMALL_H
 
     def forget(self):
         """Another camera, another room."""
