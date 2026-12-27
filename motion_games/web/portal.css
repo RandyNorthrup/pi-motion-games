@@ -65,6 +65,11 @@ details[open] summary::before { content: "–"; }
 .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .between { justify-content: space-between; margin-top: 8px; }
 .kicker { color: var(--gold); font-size: .9rem; }
+.weak summary { min-height: 28px; cursor: pointer; font-weight: 700; }
+.weak p, .weak ol { margin: 8px 0 0; }
+.weak p, .weak summary { color: inherit; }
+.weak ol { padding-left: 22px; }
+.weak li { margin-top: 4px; }
 .problem { background: #7a2a1c; color: #ffe6da; border-radius: 16px; padding: 12px 18px; margin-bottom: 14px; }
 .state { background: var(--deep); border-radius: 14px; padding: 12px 16px; }
 .state.good { color: var(--green); }

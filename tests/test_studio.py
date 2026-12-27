@@ -319,3 +319,19 @@ def test_calibration_finds_the_camera_that_sees_the_picture(studio, monkeypatch)
     studio.assign_cameras(screen="players")
     assert not calibration.run(None, studio) and studio.calib_status == "door sees nothing", "the best view is what helps to aim"
     assert studio.screen_cam_id == "players" and not studio.calibrating
+
+
+def test_too_little_power_is_said_and_one_moment_of_it_is_not(tmp_path):
+    studio = Studio()
+    telemetry = app.Telemetry(studio)
+    telemetry.power = tmp_path / "in0_lcrit_alarm"
+
+    def after(seconds, low):
+        telemetry.power.write_text(f"{int(low)}\n")
+        telemetry.look(seconds)
+        return studio.status(True)["power_ok"]
+
+    assert after(0, False) and after(4, True) and after(8, False), "somebody has plugged something in"
+    assert after(100, True) is False and after(104, False) is False, "again, so it is worth a word"
+    assert "power_ok" not in studio.status(False), "guests cannot do anything about it"
+    assert after(104 + telemetry.NEWS, False), "later it is no news any more"
