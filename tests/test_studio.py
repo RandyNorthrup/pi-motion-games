@@ -188,8 +188,8 @@ class Wall:
         if dot is not None:
             cv2.circle(self.shown, dot, 52, (255, 255, 255), -1)
 
-    def pump_events(self, _studio):
-        pass
+    def pump_events(self, studio):
+        studio.active_cam_id = studio.screen_cam_id
 
     def view(self, _gfx, _studio, _settle, count=3):
         light = (0.2 * self.shown[..., 0] + 0.5 * self.shown[..., 1] + 0.3 * self.shown[..., 2]) ** 2 / 255
@@ -237,13 +237,31 @@ def two_cameras(studio):
 
 
 def test_a_failed_calibration_says_which_corner_is_missing(studio, wall):
-    assert not calibration.run(wall(cameras={studio.screen_cam_id: CORNERS + np.float32((45, 0))}), studio)
+    turned = np.float32(((38, 30), (400, 20), (270, 205), (52, 214)))
+    assert not calibration.run(wall(cameras={studio.screen_cam_id: turned}), studio)
     assert studio.toast[0] == studio.calib_status == "The camera does not see the top right corner. Move it back or turn it a little."
+
+
+def test_a_camera_that_misses_the_tip_of_a_corner_is_good_enough(studio, wall):
+    assert calibration.run(wall(cameras={studio.screen_cam_id: CORNERS - np.float32((0, 38))}), studio)
+    assert studio.calib_status == "Calibrated, accurate to 1 px. The camera does not see the top left corner, so nothing can be touched there."
+    assert studio.toast[0].startswith("Calibrated. The camera does not see the top left corner") and studio.light is not None
+    assert 0 < calibration.unseen(studio.homography) < calibration.LARGEST_GAP
+    assert Studio(SCENES).homography is not None, "and it is there again after a restart"
+
+
+@pytest.mark.parametrize("far", [0, 38])
+def test_a_camera_that_sees_everything_comes_before_one_that_misses_a_corner(studio, wall, far):
+    two_cameras(studio)
+    cameras = {"1": CORNERS - np.float32((0, 38)), "2": CORNERS + np.float32((3, 0)) - np.float32((0, far))}
+    assert calibration.run(wall(cameras=cameras), studio)
+    assert jobs(studio) == (("1", "2") if far else ("2", "1"))
+    assert np.abs(studio.cam_quad - cameras[studio.screen_cam_id]).max() < 2 and studio.exposure == studio.light.exposure
 
 
 def test_the_camera_that_comes_closest_is_the_one_to_aim(studio, wall):
     two_cameras(studio)
-    both = wall(cameras={"1": CORNERS + np.float32((45, 40)), "2": CORNERS + np.float32((0, 40))})
+    both = wall(cameras={"1": CORNERS + np.float32((75, 46)), "2": CORNERS + np.float32((0, 46))})
     assert not calibration.run(both, studio)
     assert studio.toast[0] == "The camera at USB 2 does not see 2 corners of the picture. Move it back or turn it a little." and studio.screen_cam_id == "2" and studio.player_cam_id == "1"
 
@@ -251,7 +269,7 @@ def test_the_camera_that_comes_closest_is_the_one_to_aim(studio, wall):
 def test_a_camera_that_has_been_calibrated_keeps_its_job(studio, wall):
     two_cameras(studio)
     calibration.apply_corners(studio, CORNERS.tolist())
-    both = wall(cameras={"1": CORNERS + np.float32((45, 40)), "2": CORNERS + np.float32((0, 40))})
+    both = wall(cameras={"1": CORNERS + np.float32((75, 46)), "2": CORNERS + np.float32((0, 46))})
     assert not calibration.run(both, studio) and studio.screen_cam_id == "1" and studio.homography is not None
 
 
@@ -337,7 +355,7 @@ def test_calibration_finds_the_camera_that_sees_the_picture(studio, monkeypatch)
     def measure(_gfx, state, others):
         asked.append(state.screen_cam_id)
         result = calibration.solve(camera_view(calibration.GRID_POINTS), calibration.GRID_POINTS) if state.screen_cam_id == "picture" else None
-        return result, f"{state.screen_cam_id} sees nothing", ({"players": 0, "door": 4}.get(state.screen_cam_id, 9), 0)
+        return result, "" if result else f"{state.screen_cam_id} sees nothing", ({"players": 0, "door": 4}.get(state.screen_cam_id, 9), 0)
 
     monkeypatch.setattr(calibration, "_measure", measure)
     monkeypatch.setattr(calibration, "_measure_light", lambda *_: None)

@@ -26,6 +26,7 @@ GRID_POINTS = SCREEN_POINTS / np.array([SCALE_X, SCALE_Y], np.float32)
 GRID_CORNERS = np.array([[0, 0], [GRID_W, 0], [GRID_W, GRID_H], [0, GRID_H]], np.float32)
 CORNER_NAMES = "top left", "top right", "bottom right", "bottom left"
 NEEDED, LARGEST_ERROR, SMALLEST_AREA = 7, 20.0, 1200
+LARGEST_GAP = 0.05      # part of the picture that a camera may miss and still do
 WAKE_UP = 10.0          # seconds that a camera may take to start
 
 # Exposure time in units of 0.1 ms, and gain, from dark to bright. The times fit displays with 60 or 120 pictures per second.
@@ -122,6 +123,14 @@ def apply_corners(state, points):
 def out_of_view(corners):
     """Names of the display corners that the camera does not see."""
     return [name for name, (x, y) in zip(CORNER_NAMES, corners, strict=True) if not (-2 <= x <= CAM_W + 2 and -2 <= y <= CAM_H + 2)]
+
+
+def unseen(transform):
+    """Part of the display that is outside of the camera picture, from 0 to 1."""
+    yy, xx = np.mgrid[0.5:36, 0.5:64]
+    spots = np.dstack((xx * GRID_W / 64, yy * GRID_H / 36)).astype(np.float32)
+    x, y = np.moveaxis(cv2.perspectiveTransform(spots, np.linalg.inv(transform)), -1, 0)
+    return float(np.mean((x < 0) | (y < 0) | (x > CAM_W) | (y > CAM_H)))
 
 
 def solve(camera_points, grid_points):
@@ -271,7 +280,10 @@ def _dot_position(lit, dark):
 
 
 def _measure(gfx, state, others):
-    """Show nine dots to one camera. Returns (result of ``solve`` or None, what is wrong, how well it has seen the picture)."""
+    """Show nine dots to one camera. Returns (result of ``solve`` or None, what is wrong, how well it has seen the picture).
+
+    A camera that misses only the tip of a corner is good enough: it has a result, and still something is wrong.
+    """
     gfx.draw_calibration_frame(None, "Calibrating. Please keep clear of the picture.")
     _wait_for_camera(gfx, state)
     _expose(gfx, state)
@@ -291,8 +303,9 @@ def _measure(gfx, state, others):
             break  # this one looks somewhere else
     result = solve(camera, grid)
     missing = out_of_view(result[1]) if result else CORNER_NAMES
-    if not missing:
-        return result, "", (len(camera), 0)
+    if result and unseen(result[0]) <= LARGEST_GAP:
+        corners = " and the ".join(f"{name} corner" for name in missing)
+        return result, f"The camera does not see the {corners}, so nothing can be touched there." if missing else "", (len(camera), -len(missing))
     return None, _advice(state, others, len(camera), missing if result else ()), (len(camera), -len(missing))
 
 
@@ -316,7 +329,7 @@ def run(gfx, state, light_only=False):
         state.calibrating = True
         state.calib_status = "Calibrating"
         chosen, others = state.screen_cam_id, [c["id"] for c in state.detected_cameras if c["id"] != state.screen_cam_id]
-    most, message, closest = (-2, 0), "", chosen
+    most, message, closest, best = (-2, 0), "", chosen, None
     try:
         time.sleep(0.35)  # the camera may have to change
         if light_only and known[0] is not None:
@@ -326,15 +339,20 @@ def run(gfx, state, light_only=False):
         for camera in (chosen, *others):
             state.screen_cam_id = camera
             result, problem, seen = _measure(gfx, state, others)
-            if result is not None:
-                transform, corners, error = result
-                state.screen_cam_id, exposure = chosen, state.exposure
-                state.assign_cameras(screen=camera)
-                state.exposure = exposure
-                return _finish(gfx, state, surface, transform, corners, f"Calibrated, accurate to {max(1, round(error))} px")
-            if seen > most:
+            if result is not None and (best is None or seen > most):
+                best, most = (camera, result, problem, state.exposure), seen
+                if not problem:
+                    break
+            elif best is None and seen > most:
                 most, message, closest = seen, problem, camera
-        state.screen_cam_id = chosen
+        state.screen_cam_id, last = chosen, state.screen_cam_id
+        if best is not None:
+            camera, (transform, corners, error), gap, exposure = best
+            state.assign_cameras(screen=camera)
+            state.exposure = exposure
+            if camera != last:
+                _wait_for_camera(gfx, state)
+            return _finish(gfx, state, surface, transform, corners, f"Calibrated, accurate to {max(1, round(error))} px", gap)
         if closest != chosen and known[0] is None:
             state.assign_cameras(screen=closest)    # the controls show its picture, and it is the one to aim
         return _fail(state, message)
@@ -344,13 +362,13 @@ def run(gfx, state, light_only=False):
             state.exposure = None if state.light is None else state.light.exposure
 
 
-def _finish(gfx, state, surface, transform, corners, status):
+def _finish(gfx, state, surface, transform, corners, status, gap=""):
     light = _measure_light(gfx, state, transform)
-    store(state, surface, transform, corners, status, light)
+    store(state, surface, transform, corners, f"{status}. {gap}" if gap else status, light)
     if light is None:
         state.set_toast("Calibrated, but touches may be less exact. Try again with nobody in the picture.", "bad", 6.0)
     else:
-        state.set_toast("Calibration complete", "good")
+        state.set_toast(f"Calibrated. {gap}" if gap else "Calibration complete", "good", 8.0 if gap else 2.4)
     return True
 
 
