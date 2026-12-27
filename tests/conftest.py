@@ -8,7 +8,7 @@ import numpy as np
 import pygame
 import pytest
 
-from motion_games import config
+from motion_games import config, hands
 from motion_games.engine.gl import GLError
 from motion_games.gfx import GfxEngine
 from motion_games.network import Ways
@@ -19,6 +19,13 @@ from motion_games.studio import Studio
 @pytest.fixture(autouse=True)
 def own_settings_file(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "studio.json")
+
+
+@pytest.fixture(autouse=True)
+def no_touch_screen(monkeypatch):
+    """Tests run on laptops with touch screens too. The fingers in them are made up, so SDL would say that they are gone."""
+    monkeypatch.setattr(hands, "screens", lambda: 0)
+    monkeypatch.setattr(hands, "still_down", lambda _key: True)
 
 
 @pytest.fixture()

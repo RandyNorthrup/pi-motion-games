@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from ..engine.render import Texture
-from ..stage import GOLD, GREEN, HEART, TAU, WHITE, Flock, H, Scene, W, bounce, ease
+from ..stage import GOLD, GREEN, HEART, TAU, WHITE, Flock, H, Scene, W, bounce, clamp, ease
 
 
 class LeafScatter(Scene):
@@ -130,6 +130,7 @@ class Safari(Scene):
     description = "Elephants, giraffes, zebras and a lion on the savanna. Calm hands bring treats, fast ones start a stampede."
     accent = (255, 204, 104)
     music = "world"
+    gentle = True
     # sheet, first cell, width in the foreground, feet below the center, mouth before the center, walking speed, call
     KINDS = ((0, 0, 390, 0.31, 0.44, 52, "trumpet"), (0, 4, 440, 0.41, 0.26, 58, "gallop"), (0, 8, 270, 0.40, 0.38, 72, "gallop"),
              (1, 0, 330, 0.26, 0.28, 62, "roar"))
@@ -1121,7 +1122,7 @@ class FireflyGlade(Scene):
             self.bonus = 14
             self.sound.play("win")
             b = still[0]
-            self.fx.word("They trust you!", b.x, b.y - 120, (230, 255, 150), 64, 2.0)
+            self.fx.word("They trust you!", clamp(b.x, 240, W - 240), max(60, b.y - 120), (230, 255, 150), 64, 2.0)
             self.fx.star(b.x, b.y, 12, 520)
         if run.any() and self.rng.random() < dt * 6:
             self.sound.play_chime(int(self.rng.integers(8)))

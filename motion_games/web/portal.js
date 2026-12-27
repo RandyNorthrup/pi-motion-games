@@ -540,7 +540,7 @@ async function showCameras() {
   const box = $("cameras");
   const { cameras, screen_cam_id: current } = await get("/api/admin/cameras");
   box.replaceChildren();
-  if (!cameras.length) box.append(Object.assign(document.createElement("p"), { textContent: "No camera found. Plug one in, go back and try again." }));
+  if (!cameras.length) box.append(Object.assign(document.createElement("p"), { textContent: "No camera found. The games work by touch and with controllers too. To play with hands and feet, plug in a camera, go back and try again." }));
   for (const camera of cameras) {
     const button = document.createElement("button");
     const picture = Object.assign(document.createElement("img"), { alt: "", src: `/api/admin/camera_snap.jpg?cam_id=${encodeURIComponent(camera.id)}&t=${Date.now()}` });

@@ -22,6 +22,7 @@ GOLD = (255, 209, 72)
 RED = (255, 92, 92)
 BLUE = (74, 152, 255)
 GREEN = (92, 214, 124)
+SIGNS = {pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN, pygame.FINGERDOWN, pygame.CONTROLLERBUTTONDOWN}  # somebody is there
 
 
 def premultiplied(bgra):
@@ -106,6 +107,7 @@ class GfxEngine:
         self._layout = json.loads((ASSETS_DIR / "sheets.json").read_text(encoding="utf-8"))
         self.letters = Letters(self.ren, ASSETS_DIR / "fonts")
         self._mirror = None
+        self.hands = None  # those who play by touch or with a controller (hands.py), as soon as somebody asks for them
         self._build_shapes()
 
     # -- images -------------------------------------------------------------------
@@ -281,10 +283,12 @@ class GfxEngine:
         self.ren.present()
 
     def pump_events(self, state):
-        """Keys and the window."""
+        """Keys and the window. Touches and controllers go to ``hands``."""
         for event in pygame.event.get():
+            if self.hands is not None:
+                self.hands.handle(event)
             key = event.key if event.type == pygame.KEYDOWN else None
-            if event.type in (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN):
+            if event.type in SIGNS:
                 state.touched = time.monotonic()
             if event.type == pygame.QUIT or key == pygame.K_q and event.mod & pygame.KMOD_CTRL:
                 state.running = False

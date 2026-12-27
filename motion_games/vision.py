@@ -40,6 +40,10 @@ class MotionBlob:
     vx: float      # screen px/sec X velocity (from optical flow)
     vy: float      # screen px/sec Y velocity (from optical flow)
     speed: float   # velocity magnitude px/sec
+    # What sets apart those who play by touch or with a controller (hands.py). A camera sees none of it.
+    hand = False      # whether it is one of them
+    touching = False  # whether it touches the picture: a finger always does, a controller while its button is held
+    strike = False    # whether it has come down a moment ago
 
 
 def discover_cameras() -> list[dict]:

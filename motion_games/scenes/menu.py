@@ -33,6 +33,7 @@ class Menu(Scene):
     description = "The menu on the picture. Stand on a game or touch it for a moment, and it starts."
     accent = (255, 209, 72)
     music = "calm"
+    floats = gentle = True
 
     def build(self):
         from . import SCENES  # it lists this scene as well
@@ -48,6 +49,7 @@ class Menu(Scene):
         self.teams = [Spot(W / 2 - 215, ROW + 20, 370, 330), Spot(W / 2 + 215, ROW + 20, 370, 330)]
         self.game = None        # chosen, but the number of teams is still open
         self.chosen = None      # (scene, play mode or None) for the show to open
+        self.phones, self.card = Spot(W / 2, PHONES, 860, 168), False  # a tap there asks the show for the large card with the codes
         self.since = self.slid = self.quiet = 0.0
         self.saving, self.awake = 0.0, 1.0      # seconds of the screen saver, and since its end
         self.saver = Saver(self.ren)
@@ -102,7 +104,9 @@ class Menu(Scene):
         if room.absent < 1.5:
             self.quiet = 0.0
         self._rest(dt, room)
-        if self.chosen is not None or room.problem or not room.touch:
+        if room.taps and room.code and self.game is None and self.phones.tapped(room.taps):
+            self.card = True
+        elif self.chosen is not None or room.problem or not room.touch:
             pass
         elif self.game is None:
             self._choose_game(dt, room)
@@ -124,7 +128,7 @@ class Menu(Scene):
         if self.slid > 3:  # whoever still stands there means it
             for spot in cards:
                 spot.ready = True
-        spot = stay([*cards, *self.arrows], room.field, dt)
+        spot = stay([*cards, *self.arrows], room.field, dt, room.taps)
         if spot is None:
             return
         self.fx.ring(spot.x, spot.y, GOLD, 420, 0.5)
@@ -141,13 +145,18 @@ class Menu(Scene):
         else:
             self.chosen = game.id, None
 
-    def _choose_teams(self, dt, room):
-        spot = stay([*self.teams, self.arrows[0]], room.field, dt)
-        if spot is self.arrows[0]:
+    def back(self):
+        """From the number of teams to the games."""
+        if self.game is not None and self.chosen is None:
             self.sound.play("flip")
             self.game = None
             self._fresh([*self.cards, *self.arrows])
             self.slid = 0.0
+
+    def _choose_teams(self, dt, room):
+        spot = stay([*self.teams, self.arrows[0]], room.field, dt, room.taps)
+        if spot is self.arrows[0]:
+            self.back()
         elif spot is not None:
             self.sound.play("go")
             self.fx.star(spot.x, spot.y, 8)
@@ -200,8 +209,10 @@ class Menu(Scene):
             self._connect(room.ways)
 
     def _heading(self, room):
-        gfx, sign = self.gfx, FEET if room.view_mode == "floor" else HAND
-        how = {"floor": "Stand on a picture to start", "mirror": "Hold your hand on a picture to start"}.get(room.view_mode, "Touch a picture to start")
+        gfx, sign = self.gfx, FEET if room.view_mode == "floor" and not room.blind else HAND
+        how = {"floor": "Stand on a picture to start", "mirror": "Hold your hand on a picture to start"}.get("" if room.blind else room.view_mode, "Touch a picture to start")
+        if room.button:
+            how = f"Move with the stick, choose with {room.button}"
         color = WHITE
         if self.game is not None:
             title = self.game.name

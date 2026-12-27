@@ -9,6 +9,7 @@ from .stage import H, TAU, W, bounce, clamp
 from .turns import ANIMALS, animal
 
 ENOUGH = 2000.0         # square pixels of a place that a hand or a foot covers
+MARGIN = 7.0            # how far beside a place a tap still counts. That closes the gaps between the cards
 DOTS = 24
 NIGHT = (24, 14, 58)
 
@@ -16,16 +17,23 @@ NIGHT = (24, 14, 58)
 class Spot:
     """A place on the picture that is chosen by staying on it for ``hold`` seconds."""
 
-    def __init__(self, x, y, w, h, hold=1.4, *, again=False):
-        self.x, self.y, self.w, self.h, self.hold, self.again = x, y, w, h, hold, again
+    def __init__(self, x, y, w, h, hold=1.4, *, again=False, margin=MARGIN):
+        self.x, self.y, self.w, self.h, self.hold, self.again, self.margin = x, y, w, h, hold, again, margin
         self.fill = 0.0
         self.ready = False  # only after it was free: whoever stands there when it appears did not choose it
 
-    def cover(self, field):
-        """How many square pixels of it are covered."""
+    def cover(self, field, standing=()):
+        """How many square pixels of it are covered. The markers that only ``stand`` there do not count: they have a button for it."""
         left, right = max(0, round((self.x - self.w / 2) / 8)), round((self.x + self.w / 2) / 8)
         top, bottom = max(0, round((self.y - self.h / 2) / 8)), round((self.y + self.h / 2) / 8)
-        return float(field.occupied[top:bottom, left:right].sum()) * 64
+        area = float(field.occupied[top:bottom, left:right].sum())
+        if area and standing:
+            area -= sum(marker.inside(top, bottom, left, right) for marker in standing)
+        return area * 64
+
+    def tapped(self, taps):
+        """Whether one of these taps is meant for it."""
+        return any(abs(x - self.x) < self.w / 2 + self.margin and abs(y - self.y) < self.h / 2 + self.margin for x, y in taps)
 
     def ring(self, gfx, radius=64.0, x=None, y=None):
         """Dots around the middle that show how long to stay."""
@@ -43,11 +51,16 @@ def progress(gfx, x, y, radius, share):
                     alpha=np.where(lit, 1.0, 0.5))
 
 
-def stay(spots, field, dt):
-    """Fill the spot that is covered most, empty the others. Returns a spot once it is full."""
+def stay(spots, field, dt, taps=(), standing=()):
+    """Fill the spot that is covered most, empty the others. Returns a spot once it is full, or at once if it is tapped."""
+    if taps:
+        for spot in spots:
+            if spot.ready and spot.tapped(taps):
+                spot.fill, spot.ready = 0.0, spot.again
+                return spot
     best, most = None, 0.0
     for spot in spots:
-        area = spot.cover(field)
+        area = spot.cover(field, standing)
         if area < ENOUGH:
             spot.ready = True
         elif spot.ready and area * (1 + spot.fill) > most:
@@ -79,7 +92,7 @@ class WayOut:
 
     def __init__(self, gfx):
         self.gfx = gfx
-        self.house = Spot(62, H - 62, 112, 112, 1.8)
+        self.house = Spot(62, H - 62, 112, 112, 1.8, margin=-8)  # the game goes on right beside it
         self._kept = self._look = None
         self._waited = 0.0
         self.keep, self.leave = Spot(W / 2 - 195, H / 2 + 40, 330, 270, 1.1), Spot(W / 2 + 195, H / 2 + 40, 330, 270, 1.4)
@@ -99,7 +112,7 @@ class WayOut:
         if self.asking:
             # Who stays on "Keep playing" decides for everybody.
             kept = self.keep.cover(room.field) >= ENOUGH
-            chosen = stay([self.keep] if kept else [self.keep, self.leave], room.field, dt)
+            chosen = stay([self.keep] if kept else [self.keep, self.leave], room.field, dt, room.taps)
             if chosen is self.leave:
                 self.reset()
                 return True
@@ -110,19 +123,23 @@ class WayOut:
         self.rest = max(0.0, self.rest - dt)
         self.house.y = 268 if room.view_mode == "mirror" else H - 62
         # Somebody who stands in front of a wall covers more than the corner.
-        passing = in_front(self.house, room)
+        passing = in_front(self.house, room) and not self.house.tapped(room.taps)
         if self.rest > 0 or passing:
             self.house.fill = max(0.0, self.house.fill - 2.5 * dt)
             return False
-        if stay([self.house], room.field, dt) is None:
+        if stay([self.house], room.field, dt, room.taps, room.standing) is None:
             return False
         if free:
             self.reset()
             return True
+        self.ask()
+        return False
+
+    def ask(self):
+        """Whether to stop playing."""
         self.asking, self.age = True, 0.0
         for spot in (self.keep, self.leave):
             spot.fill, spot.ready = 0.0, False
-        return False
 
     def draw(self):
         gfx, house = self.gfx, self.house
@@ -193,7 +210,9 @@ class Callout:
             return False
         if int(before / self.AGAIN) != int(self.age / self.AGAIN):
             self.sound.play("chime_6")
-        return touch and not in_front(self.spot, room) and stay([self.spot], room.field, dt) is self.spot
+        if not touch or in_front(self.spot, room) and not self.spot.tapped(room.taps):
+            return False
+        return stay([self.spot], room.field, dt, room.taps, room.standing) is self.spot
 
     def draw(self):
         if self.shown is None:
