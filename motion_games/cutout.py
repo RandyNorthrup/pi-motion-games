@@ -1,0 +1,190 @@
+"""Cuts the people out of the camera picture, for the view in which the players see themselves in the game.
+
+The work is done by cutout.c. The C compiler of this computer builds it once, and Raspberry Pi OS brings one. The
+result stays in the cache folder of the user under a name that depends on the source, so an update builds it again.
+"""
+
+import contextlib
+import ctypes as C
+import hashlib
+import logging
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+
+import cv2
+import numpy as np
+
+log = logging.getLogger(__name__)
+
+SOURCE = Path(__file__).with_name("cutout.c")
+WEIGHTS = Path(__file__).with_name("assets") / "person.bin"
+CACHE = Path.home() / ".cache" / "motion_games"
+WIDE, HIGH = 640, 360              # the camera picture on the display
+SMALL_W, SMALL_H = 256, 144        # what the network looks at
+SOMEBODY = 90                      # points of the small picture that make a person
+# The three planes of a camera picture, ready for the graphics chip: brightness, colors, and what cutout.c says about the edges.
+PICTURE = np.dtype([("light", "u1", (HIGH, WIDE)), ("colors", "u1", (HIGH // 2, WIDE // 2, 2)), ("edges", "u1", (SMALL_H, SMALL_W, 4))])
+
+
+class CutoutError(RuntimeError):
+    """People cannot be cut out on this computer."""
+
+
+def _compiler():
+    found = next(filter(None, map(shutil.which, ("cc", "gcc", "clang"))), None)
+    usual = Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "LLVM/bin/clang.exe"
+    if not found and usual.is_file():
+        found = str(usual)
+    if not found:
+        raise CutoutError("this needs a C compiler: sudo apt install gcc")
+    return found
+
+
+def build():
+    """The path of the library for this computer. Builds it first if it is not there."""
+    version = hashlib.sha256(SOURCE.read_bytes() + platform.machine().encode()).hexdigest()[:16]
+    library = CACHE / f"cutout-{version}{'.dll' if sys.platform == 'win32' else '.so'}"
+    if library.is_file():
+        return library
+    CACHE.mkdir(parents=True, exist_ok=True)
+    fresh = library.with_name(f"{os.getpid()}-{library.name}")
+    command = [_compiler(), "-O3", "-funsafe-math-optimizations", "-fno-math-errno", "-shared", str(SOURCE), "-o", str(fresh)]
+    if sys.platform != "win32":
+        command += ["-fPIC", "-fvisibility=hidden", "-lm"]
+    log.info("building %s", SOURCE.name)
+    # First for exactly this processor, then for any of its kind.
+    for special in (["-mcpu=native"] if platform.machine().startswith(("arm", "aarch64")) else ["-march=native"]), []:
+        done = subprocess.run(command + special, capture_output=True, text=True, timeout=300, check=False)
+        if done.returncode == 0:
+            try:
+                fresh.replace(library)
+            except OSError:  # a virus scanner looks at it, or another program was quicker
+                return library if library.is_file() else fresh
+            for old in CACHE.glob(f"cutout-*{library.suffix}"):
+                if old != library:
+                    with contextlib.suppress(OSError):  # another program may still use it
+                        old.unlink()
+            return library
+    fresh.unlink(missing_ok=True)
+    raise CutoutError(f"cannot build {SOURCE.name}: {done.stderr.strip()[-500:]}")
+
+
+# -- camera pictures ------------------------------------------------------------------------------------------
+class Decoder:
+    """Turns a JPEG into planes of brightness and the two colors.
+
+    Cameras send these planes, and the graphics chip can take them as they are. Turning them into red, green and blue in
+    between costs the Pi more than unpacking the whole picture.
+    """
+
+    LAYOUTS = {0: (1, 1), 1: (2, 1), 2: (2, 2), 4: (1, 2)}  # how much smaller the colors are
+
+    def __init__(self):
+        self.handle, self.planes = None, None
+        for name in ("libturbojpeg.so.0",) if sys.platform != "win32" else ():
+            with contextlib.suppress(OSError):
+                self.library = C.CDLL(name)
+                self.library.tjInitDecompress.restype = C.c_void_p
+                self.library.tjDestroy.argtypes = [C.c_void_p]
+                self.library.tjDecompressHeader3.argtypes = [C.c_void_p, C.c_char_p, C.c_ulong] + [C.POINTER(C.c_int)] * 4
+                self.library.tjDecompressToYUVPlanes.argtypes = [C.c_void_p, C.c_char_p, C.c_ulong, C.POINTER(C.c_void_p), C.c_int, C.c_void_p, C.c_int, C.c_int]
+                self.handle = self.library.tjInitDecompress()
+
+    def __call__(self, jpeg):
+        """The planes of a picture, or None if it is damaged. They change with the next one."""
+        if self.handle:
+            planes = self._unpack(bytes(jpeg))
+            if planes is not None:
+                return planes
+        picture = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        return None if picture is None else split(picture)
+
+    def _unpack(self, jpeg):
+        w, h, kind, space = (C.c_int() for _ in range(4))
+        if self.library.tjDecompressHeader3(self.handle, jpeg, len(jpeg), w, h, kind, space) or kind.value not in self.LAYOUTS:
+            return None
+        across, down = self.LAYOUTS[kind.value]
+        w, h = w.value, h.value
+        if w % 16 or h % 8 or w * h > 1920 * 1088:
+            return None
+        sizes = (h, w), (h // down, w // across), (h // down, w // across)
+        if self.planes is None or [p.shape for p in self.planes] != list(sizes):
+            self.planes = [np.empty(size, np.uint8) for size in sizes]
+        places = (C.c_void_p * 3)(*(p.ctypes.data for p in self.planes))
+        # A camera now and then loses the end of a picture. What is there is still good enough to be shown.
+        self.library.tjDecompressToYUVPlanes(self.handle, jpeg, len(jpeg), places, w, None, h, 0)
+        return self.planes
+
+    def __del__(self):
+        if getattr(self, "handle", None):
+            self.library.tjDestroy(self.handle)
+
+
+def split(bgr):
+    """The planes of an ordinary picture."""
+    light, red, blue = cv2.split(cv2.cvtColor(bgr, cv2.COLOR_BGR2YCrCb))
+    half = light.shape[1] // 2, light.shape[0] // 2
+    return [light, cv2.resize(blue, half, interpolation=cv2.INTER_AREA), cv2.resize(red, half, interpolation=cv2.INTER_AREA)]
+
+
+def fit(planes):
+    """The middle of a picture in the shape and size of the display."""
+    light, blue, red = planes
+    h, w = light.shape
+    if (w, h) == (WIDE, HIGH):
+        return planes
+    high, wide = min(h, w * HIGH // WIDE), min(w, h * WIDE // HIGH)
+    parts = []
+    for plane, size in (light, (WIDE, HIGH)), (blue, (WIDE // 2, HIGH // 2)), (red, (WIDE // 2, HIGH // 2)):
+        ph, pw = plane.shape
+        top, left, ph, pw = (h - high) // 2 * ph // h, (w - wide) // 2 * pw // w, high * ph // h, wide * pw // w
+        part = plane[top:top + ph, left:left + pw]
+        parts.append(np.ascontiguousarray(part) if part.shape == size[::-1] else cv2.resize(part, size, interpolation=cv2.INTER_LINEAR))
+    return parts
+
+
+# -- people -----------------------------------------------------------------------------------------------------
+class Cutout:
+    """Finds the people in the pictures of one camera, one after the other."""
+
+    def __init__(self):
+        try:
+            self.library = library = C.CDLL(str(build()))
+        except (OSError, subprocess.SubprocessError) as error:
+            raise CutoutError(f"cannot load the engine: {error}") from error
+        library.cut_new.restype, library.cut_new.argtypes = C.c_void_p, [C.c_void_p, C.c_int]
+        library.cut_free.restype = library.cut_forget.restype = None
+        library.cut_free.argtypes = library.cut_forget.argtypes = [C.c_void_p]
+        library.cut_look.argtypes = [C.c_void_p] * 4 + [C.c_int] * 4 + [C.c_void_p] * 4
+        weights = np.fromfile(WEIGHTS, "<f4")
+        self.handle = library.cut_new(weights.ctypes.data, len(weights))
+        if not self.handle:
+            raise CutoutError("the engine does not start")
+        self.people = np.zeros((SMALL_H, SMALL_W), np.uint8)  # where people are, from 0 to 255
+        self._place = (C.c_int * 4)()
+
+    def look(self, planes, out):
+        """Find the people in a picture of three planes. ``out`` is a ``PICTURE`` that gets everything for the display.
+
+        Returns the part of the picture that holds people as shares: left, top, right and bottom, or None if nobody is there.
+        """
+        light, blue, red = fit(planes)
+        out["light"][...] = light
+        many = self.library.cut_look(self.handle, light.ctypes.data, blue.ctypes.data, red.ctypes.data, WIDE, HIGH, blue.shape[1], blue.shape[0],
+                                     out["colors"].ctypes.data, out["edges"].ctypes.data, self.people.ctypes.data, self._place)
+        if many < SOMEBODY:
+            return None
+        left, top, right, bottom = self._place
+        return max(0, left - 2) / SMALL_W, max(0, top - 2) / SMALL_H, min(SMALL_W, right + 2) / SMALL_W, min(SMALL_H, bottom + 2) / SMALL_H
+
+    def forget(self):
+        """Another camera, another room."""
+        self.library.cut_forget(self.handle)
+
+    def __del__(self):
+        if getattr(self, "handle", None):
+            self.library.cut_free(self.handle)
