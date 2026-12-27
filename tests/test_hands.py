@@ -102,7 +102,7 @@ class Stage:
     # -- controllers
     def plug(self, *numbers, name="Xbox 360 Controller", join=True):
         for number in numbers:
-            self.hands.markers[number] = Marker(SimpleNamespace(name=name))
+            self.hands.markers[number] = Marker(SimpleNamespace(name=name, quit=lambda: None))
             if join:
                 self.push(number)
                 self.run(0.15)
@@ -561,12 +561,20 @@ def test_a_marker_fades_when_nobody_uses_it_and_comes_back_as_the_same_player(st
 def test_a_controller_works_whenever_it_is_plugged_in(stage, monkeypatch):
     stage.open("koi_pond")
     stage.run(8)
-    pad = SimpleNamespace(name="8BitDo", as_joystick=lambda: SimpleNamespace(get_instance_id=lambda: 42))
-    monkeypatch.setattr(hands.controller, "Controller", lambda _index: pad)
+    closed = []
+
+    def plug(_index):
+        pad = SimpleNamespace(name="8BitDo", as_joystick=lambda: SimpleNamespace(get_instance_id=lambda: 42))
+        pad.quit = lambda: closed.append(pad)
+        return pad
+
+    monkeypatch.setattr(hands.controller, "Controller", plug)
     for _ in range(2):  # SDL tells about those that were there at the start twice
         stage.do(pygame.CONTROLLERDEVICEADDED, device_index=0)
     stage.run(STEP)
     assert list(stage.hands.markers) == [42] and "controller" in stage.studio.toast[0].lower()
+    used = stage.hands.markers[42].pad
+    assert len(closed) == 1 and closed[0] is not used
 
     def broken(_index):
         raise pygame.error("not a controller")
@@ -574,6 +582,8 @@ def test_a_controller_works_whenever_it_is_plugged_in(stage, monkeypatch):
     monkeypatch.setattr(hands.controller, "Controller", broken)
     stage.do(pygame.CONTROLLERDEVICEADDED, device_index=1)
     assert len(stage.hands.markers) == 1
+    stage.do(pygame.CONTROLLERDEVICEREMOVED, instance_id=42)
+    assert closed[-1] is used, "otherwise its file stays open for good"
 
 
 def test_events_of_unknown_controllers_and_fingers_are_harmless(stage):
