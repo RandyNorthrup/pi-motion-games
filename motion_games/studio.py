@@ -90,6 +90,7 @@ SETTINGS = {
     "view_mode": Choice("wall", ("wall", "floor", "mirror")),
     "floor_rotate_180": Switch(False),
     "flip_h": Switch(True),
+    "behind": Choice("game", ("game", "room")),  # what the players see behind themselves in the mirror
     "mirror_alpha": Number(38, 12, 100),
     "track_mode": Choice("motion", ("motion", "bright")),
     "threshold": Number(30, 8, 80),
@@ -150,7 +151,8 @@ class Studio:
         self.turns = Turns()
 
         # Written by the vision process.
-        self.latest_cam_bgr = self.latest_mirror_rgb = self.latest_field = None
+        self.latest_cam_bgr = self.latest_mirror_rgb = self.latest_people = self.latest_field = None
+        self.cutout_problem = ""  # why the players cannot be cut out of their room
         self.latest_cam_ts = self.preview_ts = self.last_tracking_ts = self.last_preview_request = 0.0
         self.latest_blobs, self.tracked_scene, self.aligned, self.debug_jpeg = [], None, True, b""
         self.cam_fps = 0.0
@@ -301,7 +303,7 @@ class Studio:
                 minute = self.minute_of_day()
                 report |= {
                     "calib_status": self.calib_status, "calibrated": self.homography is not None, "calibrating": self.calibrating,
-                    "cam_fps": round(self.cam_fps, 1), "game_fps": round(self.game_fps, 1), "blobs": len(self.latest_blobs),
+                    "cutout_problem": self.cutout_problem, "cam_fps": round(self.cam_fps, 1), "game_fps": round(self.game_fps, 1), "blobs": len(self.latest_blobs),
                     "temp": self.temp_str, "power_ok": self.power_ok, "home": self.home, "screen_cam_id": self.screen_cam_id,
                     "player_cam_id": self.player_cam_id, "active_cam_id": self.active_cam_id,
                     "cameras": [{"id": c["id"], "label": c["label"]} for c in self.detected_cameras],

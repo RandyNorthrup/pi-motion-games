@@ -19,7 +19,9 @@ import time
 import cv2
 import numpy as np
 
+from .cutout import HIGH, WIDE
 from .engine.projection import H as MODEL_H, W as MODEL_W, ProjectionModel
+from .player_camera import PlayerCamera
 
 SCREEN_W, SCREEN_H = 1280, 720
 CAM_W, CAM_H = 320, 240
@@ -29,6 +31,7 @@ SCALE_X = SCREEN_W / GRID_W
 SCALE_Y = SCREEN_H / GRID_H
 
 MAX_CONTACTS = 24          # a floor holds a whole group, not one pair of hands
+CROWD, CROWD_OF_PEOPLE = 0.34, 0.75  # so much of the picture at once is no movement but a flash, or, among people alone, everybody
 WHITE_BALANCE = 4600       # Kelvin, while the exposure is fixed. Any value will do as long as it stays the same.
 
 @dataclass
@@ -155,7 +158,7 @@ def apply_camera_tuning(dev_path: str, exposure: tuple | None = None):
             pass
 
 
-def _open_v4l_capture(cam_id: str | int | None, exposure: tuple | None = None):
+def _open_v4l_capture(cam_id: str | int | None, exposure: tuple | None = None, size=(CAM_W, CAM_H), raw=False):
     cv2.setNumThreads(1)
     target = _resolve_device_target(cam_id)
     if target is None:
@@ -166,12 +169,14 @@ def _open_v4l_capture(cam_id: str | int | None, exposure: tuple | None = None):
     if not cap.isOpened():
         return cap
     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAM_W)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAM_H)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, size[0])
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, size[1])
     cap.set(cv2.CAP_PROP_FPS, 30)
     # One picture waits while another one is looked at. With a single buffer the camera lost every picture that came
     # a moment too early, and somebody who moved was seen 20 times a second instead of 30.
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 2)
+    if raw:
+        cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)  # as it comes from the camera, which is usually a JPEG
     # Grab 1 warmup frame then lock 30 FPS + fixed focus (must run post-open on C920)
     cap.read()
     dev_path = target if isinstance(target, str) else f"/dev/video{target}"
@@ -193,6 +198,7 @@ class VisionEngine(threading.Thread):
         self.cap = None
         self.active_cam_id = None
         self.active_exposure = None
+        self.cutting = False  # whether the players are cut out of the picture
         self.prev_gray = None
         self.bg_model = None  # Adaptive EMA background eliminates trailing ghost blobs!
         self.prev_flow_gray = None
@@ -217,13 +223,19 @@ class VisionEngine(threading.Thread):
 
     def capture_camera_jpeg(self, cam_id: str) -> bytes:
         """Capture a live 320x240 JPEG preview from any connected camera (used by Setup Wizard)."""
-        with self.state.lock:
-            if cam_id == self.active_cam_id:
-                if self.state.latest_cam_bgr is None or time.monotonic() - self.state.latest_cam_ts > 0.4:
+        if cam_id == self.active_cam_id:
+            until = time.monotonic() + (0.4 if self.cutting else 0)
+            while True:
+                if self.cutting:
+                    self.cap.wanted = time.monotonic()
+                with self.state.lock:
+                    frame = self.state.latest_cam_bgr if time.monotonic() - self.state.latest_cam_ts < 0.4 else None
+                if frame is not None:
+                    ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 78])
+                    return buf.tobytes() if ok else b""
+                if time.monotonic() >= until:
                     return b""
-                frame = self.state.latest_cam_bgr.copy()
-                ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 78])
-                return buf.tobytes() if ok else b""
+                time.sleep(0.03)
 
         # Briefly grab a frame from the inactive camera without disrupting main loop
         with self._cam_io_lock:
@@ -251,8 +263,18 @@ class VisionEngine(threading.Thread):
             self.warp_key = key
         return cv2.remap(frame, *self.warp_maps, cv2.INTER_LINEAR)
 
-    def _motion_mask(self, image, threshold, projection, dt, graphics=None):
-        """Prefer present occlusion over trailing edges. Hold a stationary hand briefly."""
+    def _open(self, cam_id, exposure, cutting, flip):
+        """Use a camera from now on, for the picture or for the players."""
+        self.active_cam_id, self.active_exposure, self.cutting = cam_id, exposure, cutting
+        if not cutting:
+            return _open_v4l_capture(cam_id, exposure)
+        capture = _open_v4l_capture(cam_id, exposure, (WIDE, HIGH), raw=True)
+        if not capture.isOpened():
+            return capture
+        return PlayerCamera(capture, self.state.paper, self.state.show_people, gray=(GRID_W, GRID_H), small=(CAM_W, CAM_H), flip=flip)
+
+    def _motion_mask(self, image, threshold, projection, dt, graphics=None, people=None):
+        """Prefer present occlusion over trailing edges. Hold a stationary hand briefly. ``people`` is where movement counts."""
         bg = cv2.convertScaleAbs(self.bg_model)
         delta = cv2.absdiff(bg, image)
         moved = cv2.absdiff(self.prev_gray, image)
@@ -265,8 +287,10 @@ class VisionEngine(threading.Thread):
 
         if projection:
             mask[:round(72 * image.shape[0] / SCREEN_H)] = 0
+        if people is not None:
+            cv2.bitwise_and(mask, people, dst=mask)
         pixels = cv2.countNonZero(mask)
-        if pixels > mask.size * 0.34:
+        if pixels > mask.size * (CROWD if people is None else CROWD_OF_PEOPLE):
             # A cut, flash or large exposure step must not launch a gesture.
             self.bg_model = image.astype(np.float32)
             mask.fill(0)
@@ -384,17 +408,17 @@ class VisionEngine(threading.Thread):
                 screen_cam_id = self.state.screen_cam_id
                 player_cam_id = self.state.player_cam_id
                 exposure = self.state.exposure
+                flip_h = self.state.flip_h
+                cutting = view_mode == "mirror" and self.state.behind == "game"
 
             want_cam = self._desired_cam_id(view_mode, screen_cam_id, player_cam_id)
-            if want_cam != self.active_cam_id or self.cap is None or not self.cap.isOpened():
+            if (want_cam, cutting) != (self.active_cam_id, self.cutting) or self.cap is None or not self.cap.isOpened():
                 with self._cam_io_lock:
                     if self.cap is not None:
                         self.cap.release()
                         self.cap = None
                     self._clear_input()
-                    self.active_cam_id = want_cam
-                    self.active_exposure = exposure
-                    self.cap = _open_v4l_capture(want_cam, exposure)
+                    self.cap = self._open(want_cam, exposure, cutting, flip_h)
                     self.tracking_context = None
                     self.prev_gray = None
                     self.bg_model = None
@@ -421,10 +445,13 @@ class VisionEngine(threading.Thread):
                 time.sleep(0.25)
                 continue
 
-            if frame.shape[1] != CAM_W or frame.shape[0] != CAM_H:
+            view = frame if self.cutting else None
+            if view is not None:
+                self.cap.flip, frame = flip_h, view.picture
+            elif frame.shape[1] != CAM_W or frame.shape[0] != CAM_H:
                 frame = cv2.resize(frame, (CAM_W, CAM_H), interpolation=cv2.INTER_LINEAR)
 
-            now = time.monotonic()
+            now = time.monotonic() if view is None else view.stamp
             dt_cam = max(0.015, min(0.25, now - last_frame_ts))
             last_frame_ts = now
 
@@ -451,6 +478,9 @@ class VisionEngine(threading.Thread):
                 H, light = self.state.homography, self.state.light
                 cam_quad = self.state.cam_quad
                 web_active = now - getattr(self.state, "last_preview_request", 0) < 2.0
+                self.state.cutout_problem = "" if view is None else self.cap.problem
+            if view is not None and web_active:
+                self.cap.wanted = now
 
             if calibrating:
                 self.tracking_context = None
@@ -498,7 +528,13 @@ class VisionEngine(threading.Thread):
                 cv2.max(self.dyn_decay, cv2.compare(dyn_mask, 0, cv2.CMP_GT), dst=self.dyn_decay)
                 recent_gfx_mask = cv2.resize(self.dyn_decay, (gw, gh), interpolation=cv2.INTER_NEAREST) if reduced else self.dyn_decay
 
-            if projection and H is not None:
+            people = None
+            if view is not None:
+                gray = view.gray
+                if view.people is not None:
+                    # Fast hands are blurred, so a little more than the people themselves.
+                    people = cv2.dilate(cv2.compare(cv2.resize(view.people, (GRID_W, GRID_H)), 90, cv2.CMP_GT), self.kernel_close)
+            elif projection and H is not None:
                 grid_bgr = self._warp(frame, H, gw, gh)
             else:
                 grid_bgr = cv2.resize(frame, (GRID_W, GRID_H))
@@ -507,10 +543,13 @@ class VisionEngine(threading.Thread):
                 elif view_mode == "floor" and floor_rot:
                     grid_bgr = cv2.flip(grid_bgr, -1)
 
-            gray = cv2.cvtColor(grid_bgr, cv2.COLOR_BGR2GRAY)
+            if view is None:
+                gray = cv2.cvtColor(grid_bgr, cv2.COLOR_BGR2GRAY)
             gray_blur = cv2.blur(gray, (3, 3))
             if track_mode == "bright":
                 mask = cv2.dilate(cv2.compare(gray_blur, bright_thresh, cv2.CMP_GT), None)
+                if people is not None:
+                    cv2.bitwise_and(mask, people, dst=mask)
             elif modeled:
                 mask = self.model.update(now, gray_blur, dt_cam, threshold)
             elif self.prev_gray is None or self.bg_model is None or now < self.scene_settle_until:
@@ -518,7 +557,7 @@ class VisionEngine(threading.Thread):
                 self.bg_model = gray_blur.astype(np.float32)
                 mask = np.zeros_like(gray)
             else:
-                mask = self._motion_mask(gray_blur, threshold, projection, dt_cam, recent_gfx_mask)
+                mask = self._motion_mask(gray_blur, threshold, projection, dt_cam, recent_gfx_mask, people)
             valid_contours = self._candidates(mask, recent_gfx_mask, min_area / area_scale)
 
             flow_gray = cv2.resize(gray, (FLOW_W, FLOW_H), interpolation=cv2.INTER_AREA)
@@ -570,16 +609,16 @@ class VisionEngine(threading.Thread):
                     cv2.circle(support, center, int(b.r * FLOW_W / SCREEN_W) + 3, 255, -1)
                 flow_px_s[support == 0] = 0
 
-            # Only the mirror view composites live camera pixels.
-            mirror_rgb = (
-                cv2.cvtColor(grid_bgr, cv2.COLOR_BGR2RGB)
-                if view_mode == "mirror"
-                else None
-            )
+            # Only the mirror view shows the camera picture. The people have already gone to the display.
+            mirror_rgb = cv2.cvtColor(grid_bgr, cv2.COLOR_BGR2RGB) if view_mode == "mirror" and view is None else None
 
             jpeg_bytes = None
-            if web_active and (now - self.last_jpeg_ts >= 0.13):
+            if web_active and frame is not None and now - self.last_jpeg_ts >= 0.13:
                 self.last_jpeg_ts = now
+                if view is not None:
+                    grid_bgr = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+                    if people is not None:
+                        grid_bgr[people == 0] //= 3
                 vis_cam = frame.copy()
                 if cam_quad is not None and view_mode in ("wall", "floor"):
                     pts = cam_quad.astype(np.int32).reshape((-1, 1, 2))

@@ -169,11 +169,11 @@ class Cutout:
         self.bright = 0.5                      # how bright the people are, from 0 to 1
 
     def look(self, planes, out):
-        """Find the people in a picture of three planes. ``out`` is a ``PICTURE`` that gets everything for the display.
+        """Find the people in a picture of three planes that ``fit``. ``out`` is a ``PICTURE`` that gets everything for the display.
 
         Returns the part of the picture that holds people as shares: left, top, right and bottom, or None if nobody is there.
         """
-        light, blue, red = fit(planes)
+        light, blue, red = planes
         out["light"][...] = light
         many = self.library.cut_look(self.handle, light.ctypes.data, blue.ctypes.data, red.ctypes.data, WIDE, HIGH, blue.shape[1], blue.shape[0],
                                      out["colors"].ctypes.data, out["edges"].ctypes.data, self.people.ctypes.data, self._place)

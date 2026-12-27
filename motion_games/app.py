@@ -42,6 +42,7 @@ log = logging.getLogger(__name__)
 FADE_OUT, FADE_IN = 0.22, 0.45
 SETTLE = 0.35           # seconds without contacts after a scene change
 STALE = 0.18            # tracking results older than this do not count
+GONE = 0.6              # and pictures of the players older than this are no mirror any more
 CAMERA_LOST = 2.5
 CAMERA_START = 8        # seconds a camera may take after the start
 MENU = "menu"
@@ -298,7 +299,7 @@ class Show:
             mirror = studio.view_mode == "mirror"
             room.blobs = [*studio.latest_blobs, *contacts] if fresh else contacts
             found = studio.latest_field if fresh else None
-            room.mirror = studio.latest_mirror_rgb if mirror else None
+            room.mirror = self._players(now) if mirror else None
             stamp = studio.last_tracking_ts
             room.view_mode, room.players = studio.view_mode, 2 if studio.play_mode == "2p" else 1
             room.mirror_alpha = studio.mirror_alpha / 100
@@ -317,6 +318,13 @@ class Show:
             room.field.fade(min(0.1, dt))
         elif room.news:
             room.field.adopt(found)
+
+    def _players(self, now):
+        """What the players see of themselves in the mirror. Hold the lock."""
+        if self.studio.behind == "room":
+            return self.studio.latest_mirror_rgb
+        people = self.studio.latest_people
+        return people if people is not None and now - people.stamp < GONE else None
 
     def _feel(self, present, found, now):
         """Put those who play by hand into the field, on top of what the camera has found."""
