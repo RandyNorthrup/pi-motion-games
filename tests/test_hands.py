@@ -839,10 +839,12 @@ def test_a_finger_that_stays_keeps_its_flipper_up(stage):
 
 def test_a_tap_is_a_punch_and_a_marker_at_the_top_blocks(stage):
     scene = stage.begin("robot_boxing", play_mode="1p")
+    scene.cool[0], scene.punch[0] = 0.24, [0.1, 9.0]        # the robots spar while nobody plays, and one has just struck
+    scene.start(stage.room)
     scene.brain, scene.punch[1] = 100.0, [9.0, 9.0]
     stage.down(1000, 500)  # the whole screen belongs to the only player
     stage.run(0.1)
-    assert min(scene.punch[0]) < 0.2 and min(scene.punch[1]) > 1
+    assert min(scene.punch[0]) < 0.12 and min(scene.punch[1]) > 1
     stage.up()
     stage.plug(0)
     stage.run(0.5)
