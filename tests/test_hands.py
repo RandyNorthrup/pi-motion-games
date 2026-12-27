@@ -775,6 +775,176 @@ def test_the_card_with_the_codes_can_be_put_away_and_brought_back_by_touch(stage
     assert stage.studio.show_qr_overlay
 
 
+# -- what single games need -----------------------------------------------------------------------------------------
+@pytest.mark.parametrize("name", [name for name in PLAYABLE if SCENES[name].__dict__.get("own_half")])
+def test_two_teams_stay_on_their_halves(stage, name):
+    stage.begin(name, play_mode="2p")
+    red, blue, third = stage.plug(0, 1, 2)
+    stage.stick(1, 0, 0)
+    stage.stick(-1, 0, 1)
+    stage.stick(1, 0, 2)
+    stage.run(1.5)
+    assert red.x == third.x == W / 2 - EDGE and blue.x == W / 2 + EDGE
+
+
+@pytest.mark.parametrize("name", ["air_hockey", "robot_boxing"])
+def test_against_the_computer_everybody_plays_for_red(stage, name):
+    scene = stage.begin(name, play_mode="1p")
+    markers = stage.plug(0, 1)
+    for number in (0, 1):
+        stage.stick(1, 0, number)
+    stage.run(1.5)
+    assert all(m.x < W / 2 for m in markers) and [scene.team_of(n) for n in range(4)] == [0] * 4
+
+
+def test_the_mallet_follows_a_finger_even_over_the_middle(stage):
+    scene = stage.begin("air_hockey", play_mode="1p")
+    stage.down(300, 200)
+    stage.run(0.4)
+    assert np.abs(scene.mallets[0] - (300, 200)).max() < 5
+    stage.move(900, 500)
+    stage.run(0.4)
+    assert scene.mallets[0] == pytest.approx((W / 2 - scene.MALLET, 500), abs=5) and scene.mallets[1][0] > W / 2
+
+
+def test_a_finger_that_stays_keeps_its_flipper_up(stage):
+    scene = stage.begin("pinball")
+    stage.down(300, 400)
+    stage.run(1)
+    assert scene.angle[0] == pytest.approx(-0.55) and scene.angle[1] == pytest.approx(0.42)
+    stage.up()
+    stage.run(0.5)
+    assert scene.angle[0] == pytest.approx(0.42)
+    marker, = stage.plug(0)
+    assert abs(marker.x - W / 2) < 60
+    stage.press(0)
+    stage.run(0.5)
+    assert scene.angle.tolist() == pytest.approx([-0.55, -0.55]), "from the middle one button swings both"
+
+
+def test_a_tap_is_a_punch_and_a_marker_at_the_top_blocks(stage):
+    scene = stage.begin("robot_boxing", play_mode="1p")
+    scene.brain, scene.punch[1] = 100.0, [9.0, 9.0]
+    stage.down(1000, 500)  # the whole screen belongs to the only player
+    stage.run(0.1)
+    assert min(scene.punch[0]) < 0.2 and min(scene.punch[1]) > 1
+    stage.up()
+    stage.plug(0)
+    stage.run(0.5)
+    stage.put(0, 300, 120)
+    stage.run(0.2)
+    assert scene.guard[0] > 0
+    scene.punch[0] = [9.0, 9.0]
+    stage.push()
+    stage.run(0.05)
+    assert min(scene.punch[0]) < 0.2
+
+
+def test_the_ball_rolls_when_the_button_is_pressed(stage):
+    scene = stage.begin("bowling")
+    stage.plug(0)
+    stage.run(2)
+    stage.put(0, 700, 500)
+    stage.run(0.5)
+    assert scene.ball is None and scene.aim > 0
+    stage.push()
+    stage.run(0.1)
+    assert scene.ball is not None
+
+
+def test_a_marker_kicks_the_ball_by_running_into_it(stage):
+    scene = stage.begin("soccer")
+    stage.plug(0)
+    stage.run(1.2)
+    ball = scene.balls[0]
+    ball.update(x=600.0, y=360.0, vx=0.0, vy=0.0)
+    scene.robot[:] = 1100, 600
+    stage.put(0, 420, 360)
+    stage.stick(1, 0)
+    stage.run(0.3)
+    assert ball["vx"] > 200
+
+
+def test_who_stands_on_a_green_stone_is_safe(stage):
+    scene = stage.begin("lava_floor")
+    stage.plug(0)
+    stage.run(0.2)
+    stone = int(np.flatnonzero(scene.safe)[0])
+    stage.put(0, float(scene.x[stone]), float(scene.y[stone]))
+    assert stage.run(15, until=lambda: scene.points[0] == 10)
+
+
+def test_the_globe_turns_with_a_swipe_and_a_tap_opens_and_closes_a_postcard(stage):
+    scene = stage.open("planet_earth")
+    stage.run(0.3)
+    before = scene.lon
+    stage.down(500, 360)
+    for k in range(20):
+        stage.move(500 + 14 * k, 360)
+        stage.run(STEP)
+    stage.up()
+    assert (scene.lon - before + 180) % 360 - 180 < -5 and scene.card is None
+    scene.turn[:], scene.lon, scene.lat = 0.0, 20.0, 20.0
+    stage.run(STEP)
+    x, y, z = scene.sights_at(1.06)
+    sight = int(z.argmax())
+    stage.tap(x[sight], y[sight] - 30)
+    assert scene.card == sight
+    stage.run(1)
+    stage.tap(900, 360)
+    assert scene.closing
+
+
+def test_the_finger_that_holds_a_landmark_open_does_not_close_it_when_it_leaves(stage):
+    scene = stage.open("planet_earth")
+    scene.turn[:], scene.lon, scene.lat = 0.0, 20.0, 20.0
+    stage.run(STEP)
+    x, y, z = scene.sights_at(1.06)
+    sight = int(z.argmax())
+    stage.down(x[sight], y[sight] - 30)
+    assert stage.run(1, until=lambda: scene.card is not None)
+    stage.run(1)
+    stage.up()
+    stage.run(0.1)
+    assert scene.card is not None and not scene.closing
+
+
+def test_a_fingertip_means_the_small_country_under_it(stage):
+    scene = stage.open("world_explorer")
+    small = next(c for c in scene.map.countries.values() if c["name"] == "Lesotho")  # South Africa is all around it
+    rows, columns = np.nonzero(scene.map.at_cell == small["id"])
+    stage.tap(columns[0] * 8 + 4, rows[0] * 8 + 4)
+    assert scene.labels[0][0] is small
+
+
+def test_on_the_piano_only_the_button_plays(stage):
+    scene = stage.open("rainbow_piano")
+    stage.plug(0)
+    stage.put(0, 192, 500)
+    stage.stick(0.5, 0)
+    scene.since[:] = 9
+    stage.run(0.8)
+    assert not scene.down.any() and scene.since.min() > 9
+    stage.stick(0, 0)
+    stage.run(0.4)
+    stage.put(0, 5.5 * W / 10, 500)
+    stage.press()
+    stage.run(0.05)
+    assert np.flatnonzero(scene.since < 1).tolist() == [5]
+
+
+@pytest.mark.parametrize("gentle", [True, False])
+def test_animals_do_not_flee_from_a_button_only_because_it_comes_down_gently(stage, monkeypatch, gentle):
+    monkeypatch.setattr(SCENES["safari"], "gentle", gentle)
+    scene = stage.open("safari")
+    stage.plug(0)
+    for _ in range(4):
+        stage.put(0, float(scene.x[0]), float(scene.y[0]) - 40)
+        stage.push()
+        stage.run(0.3)
+    assert (scene.fear.max() > 0) != gentle
+
+
 # -- parts ----------------------------------------------------------------------------------------------------------
 def test_a_tap_beside_a_place_that_is_not_ready_chooses_nothing():
     spot, room = Spot(640, 360, 200, 100), Room()

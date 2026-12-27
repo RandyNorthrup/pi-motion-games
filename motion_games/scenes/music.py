@@ -102,6 +102,7 @@ class RainbowPiano(Scene):
     description = "A floor piano for everyone. Play freely, or follow the bouncing star through five well-known songs."
     accent = (190, 150, 255)
     music = ""
+    floats = True  # on the way from C to G nobody wants to play D, E and F
     KEYS, TOP = 10, 236
 
     def build(self):

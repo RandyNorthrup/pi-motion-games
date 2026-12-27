@@ -11,6 +11,11 @@ class Duel(Game):
     """A match of two sides. Without a second player the computer takes the right one."""
 
     versus = computer = True
+    versus_people = False
+
+    def team_of(self, number):
+        """Against the computer everybody plays for red."""
+        return number % 2 if self.versus_people else 0
 
     def update(self, dt, room):
         self.versus_people = room.players == 2
@@ -203,6 +208,7 @@ class AirHockey(Duel):
     accent = (120, 200, 255)
     music = "sport"
     seconds = 100
+    own_half = True
     LEFT, RIGHT, TOP, BOTTOM, GOAL = 62, 1218, 62, 656, (262, 458)
     PUCK, MALLET = 33, 58
 
@@ -222,8 +228,9 @@ class AirHockey(Duel):
         self._serve(0)
 
     def _steer(self, dt, room, demo):
+        alone = not self.versus_people  # then a finger may slip over the middle and still leads the red mallet
         for side in (0, 1):
-            mine = [b for b in room.blobs if (b.x > W / 2) == bool(side)]
+            mine = [b for b in room.blobs if (b.x > W / 2 and not (b.hand and alone)) == bool(side)]
             place = self.mallets[side]
             if not demo and mine and (side == 0 or self.versus_people):
                 blob = min(mine, key=lambda b: math.hypot(b.x - self.puck[0], b.y - self.puck[1]) - b.speed * 0.4)
@@ -616,7 +623,9 @@ class Pinball(Game):
     def play(self, dt, room):
         f = room.field
         speed = np.hypot(f.flow[:, :, 0], f.flow[:, :, 1]) * f.occupied
-        self._table(dt, [float((half > 260).mean()) > 0.006 for half in (speed[:, :80], speed[:, 80:])])
+        # A finger or a button that stays down keeps its flipper up. In the middle it is for both.
+        held = [(b.x - W / 2) * sign < 60 for b in room.blobs if b.hand and b.touching for sign in (1, -1)]
+        self._table(dt, [any(held[k::2]) or float((half > 260).mean()) > 0.006 for k, half in enumerate((speed[:, :80], speed[:, 80:]))])
 
     def _table(self, dt, up):
         self.glow = np.maximum(0, self.glow - 3 * dt)
@@ -757,6 +766,7 @@ class RobotBoxing(Duel):
     accent = (255, 110, 110)
     music = "sport"
     seconds = 90
+    own_half = True
     PLACE = ((410, 470), (870, 470))
 
     def build(self):
@@ -780,9 +790,9 @@ class RobotBoxing(Duel):
         fists = [False, False]
         for blob in room.blobs:
             side = int(blob.x > W / 2)
-            if side == 0 or self.versus_people or blob.x < W * 0.6:
+            if side == 0 or self.versus_people or blob.x < W * 0.6 or blob.hand:
                 mine = side if self.versus_people else 0
-                if blob.speed > 420:
+                if blob.speed > 420 or blob.strike:
                     fists[mine] = True
                 elif blob.y < H * 0.36 and blob.speed < 240:
                     self.guard[mine] = 0.2

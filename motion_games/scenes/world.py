@@ -6,6 +6,7 @@ import math
 import cv2
 import numpy as np
 
+from ..engine.field import cell
 from ..engine.render import GLOBE_EYE, Texture
 from ..gfx import ASSETS_DIR
 from ..stage import GOLD, TAU, Game, H, Scene, W, bounce, clamp, ease
@@ -75,6 +76,7 @@ class PlanetEarth(Scene):
     description = "A globe of the whole Earth. Spin it with a swipe, pause on a country to learn its name, open postcards from twelve landmarks."
     accent = (110, 196, 255)
     music = "space"
+    floats = gentle = True
 
     def build(self):
         g = self.gfx
@@ -92,6 +94,7 @@ class PlanetEarth(Scene):
         self.turn = np.array([14.0, 0.0])  # degrees per second
         self.pick, self.glow, self.dwell, self.candidate = 0, 0.0, 0.0, 0
         self.card, self.card_age, self.closing = None, 0.0, False
+        self.free = True  # whether the finger that has opened the postcard is gone
         self.picture = None
         self.slide = 0.0
         self.halo = self._halo()
@@ -181,7 +184,10 @@ class PlanetEarth(Scene):
             self.lat += (clamp(lat, -50, 60) - self.lat) * min(1, 2.4 * dt)
         self._place()
         self._browse(dt, room, pace)
-        self._cards(dt, f, pace)
+        self._cards(dt, room, pace)
+        for x, y in room.taps:
+            self._tap(x, y)
+        self.free = self.free or not any(b.hand and b.touching for b in room.blobs)
 
     def _browse(self, dt, room, pace):
         """Name the country that somebody points at for a moment."""
@@ -195,26 +201,54 @@ class PlanetEarth(Scene):
         self.dwell = self.dwell + dt if found and found == self.candidate else 0.0
         self.candidate = found
         if self.dwell > 0.45:
-            if found != self.pick or self.glow < 0.1:
-                self.sound.play_chime(found % 8)
-            self.pick, self.glow = found, 1.0
+            self._point_out(found)
 
-    def _cards(self, dt, f, pace):
+    def _point_out(self, country):
+        if country != self.pick or self.glow < 0.1:
+            self.sound.play_chime(country % 8)
+        self.pick, self.glow = country, 1.0
+
+    def _tap(self, x, y):
+        """Whoever taps means one place, and does not want to wait: a landmark, a country, or the open postcard to put it away."""
+        if self.card is not None:
+            if self.free and self.card_age > 0.6:
+                self._close()
+            return
+        across, down, z = self.sights_at(1.06)
+        away = np.where(z > 0.15, np.hypot(across - x, down - 30 - y), np.inf)
+        country = self.country_at(x, y)
+        if away.min() < 52:
+            self._open(int(away.argmin()))
+        elif country:
+            self._point_out(country)
+
+    def _open(self, card):
+        self.card, self.card_age, self.closing, self.free, self.held[:] = card, 0.0, False, False, 0
+        self.picture = self.gfx.backdrop(f"card_{CARDS[card][0]}", 0.5)
+        self.sound.play("whoosh")
+
+    def _close(self):
+        if not self.closing:
+            self.closing = True
+            self.sound.play("whoosh")
+
+    def _cards(self, dt, room, pace):
+        f = room.field
         if self.card is None:
             x, y, z = self.sights_at(1.06)
-            touch = (z > 0.35) & (f.hit(x, y - 30, 34) > 0.5) & (pace < 420)
+            touched = f.hit(x, y - 30, 34) > 0.5
+            for b in room.blobs:
+                if b.hand and b.touching and b.speed < 100:  # a finger that stays there. It is not fresh for as long as a hand
+                    touched |= np.hypot(x - b.x, y - 30 - b.y) < 52
+            touch = (z > 0.35) & touched & (pace < 420)
             self.held = np.where(touch, self.held + dt, np.maximum(0, self.held - 2 * dt))
             if self.held.max() > 0.22:
-                self.card = int(self.held.argmax())
-                self.card_age, self.closing, self.held[:] = 0.0, False, 0
-                self.picture = self.gfx.backdrop(f"card_{CARDS[self.card][0]}", 0.5)
-                self.sound.play("whoosh")
+                self._open(int(self.held.argmax()))
         else:
             self.card_age += dt
             wave = self.card_age > 2.5 and f.covers(900, 360, 200) > 0.3 and np.abs(f.flow[20:70, 80:150]).mean() > 90
-            if (self.card_age > 12 or wave) and not self.closing:
-                self.closing = True
-                self.sound.play("whoosh")
+            if self.card_age > 12 or wave:
+                self._close()
             if self.closing and self.slide <= 0:
                 self.card, self.closing = None, False
                 self.picture = None
@@ -327,12 +361,13 @@ class WorldMap:
         self.lit = np.zeros(256, np.float32)
         self.table = Texture.from_array(gfx.ren, np.zeros((1, 256), np.uint8), smooth=False)
 
-    def touched(self, field, minimum=1.6):
-        """Countries under fresh steps, with the strongest first."""
+    def touched(self, room, minimum=1.6):
+        """Countries under fresh steps, with the strongest first. A finger means the one under its tip, however small that is."""
+        field, tips = room.field, [int(self.reach[cell(b.x, b.y)]) for b in room.blobs if b.strike]
         weight = np.bincount(self.reach.ravel(), field.fresh.ravel() * (field.fresh.ravel() > 0.45), 256)
         weight[0] = 0
         order = np.argsort(-weight)[:6]
-        return [int(i) for i in order if weight[i] >= minimum]
+        return list(dict.fromkeys([*(i for i in tips if i), *(int(i) for i in order if weight[i] >= minimum)]))
 
     def draw(self, age):
         self.table.update((np.clip(self.lit, 0, 1) * 255).astype(np.uint8)[None])
@@ -356,7 +391,7 @@ class WorldExplorer(Scene):
         self.seen, self.labels, self.hold = set(), [], np.zeros(256)
         self.goal = sum(c["pixels"] > 150 for c in self.map.countries.values())
         by_code = {c["code"]: c for c in self.map.countries.values()}
-        self.pets = [(by_code[code], cell) for code, cell in WILDLIFE]
+        self.pets = [(by_code[code], drawing) for code, drawing in WILDLIFE]
         self.joy = np.zeros(len(self.pets))
         self.whale = [260.0, 610.0, 1.0]
         self.done = self.wait = 0.0
@@ -368,7 +403,7 @@ class WorldExplorer(Scene):
     def update(self, dt, room):
         self.hold -= dt
         self.wait -= dt
-        for number in self.map.touched(room.field)[:3]:
+        for number in self.map.touched(room)[:3]:
             if self.hold[number] > 0 or self.wait > 0:
                 continue
             self.wait = 0.22
@@ -415,8 +450,8 @@ class WorldExplorer(Scene):
         for (home, _), wide in zip(self.pets, size.tolist(), strict=True):
             gfx.draw(gfx.shadow, home["x"], home["y"] + wide * 0.42, wide * 0.8, wide * 0.28, alpha=0.45, color=(20, 12, 40))
         self.animals.draw(11, self.whale[0], self.whale[1] + math.sin(self.age * 1.4) * 4, 88, flip=self.whale[2] < 0)
-        for (home, cell), wide, joy in zip(self.pets, size.tolist(), self.joy.tolist(), strict=True):
-            self.animals.draw(cell, home["x"], home["y"] - abs(math.sin(joy * 7)) * 34 * min(1, joy), wide)
+        for (home, drawing), wide, joy in zip(self.pets, size.tolist(), self.joy.tolist(), strict=True):
+            self.animals.draw(drawing, home["x"], home["y"] - abs(math.sin(joy * 7)) * 34 * min(1, joy), wide)
         taken, names = [], []
         for country, age in reversed(self.labels):
             scale = float(bounce(age, 0.35)) * clamp((3.2 - age) * 4)
@@ -483,7 +518,7 @@ class MapQuest(Game):
         self.since += dt
         if self.since > 11:  # give the answer away slowly
             self.map.lit[self.target["id"]] = 0.45 + 0.4 * math.sin(self.age * 6)
-        for number in self.map.touched(room.field, 1.2)[:3]:
+        for number in self.map.touched(room, 1.2)[:3]:
             if number == self.target["id"]:
                 points = 20 if self.since < 4 else 15 if self.since < 9 else 10
                 self.award(points, self.target["x"], self.target["y"] - 60)

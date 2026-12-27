@@ -14,7 +14,7 @@ class BalloonParty(Game):
     hint = "Pop as many balloons as you can"
     description = "Balloons drift up through the clouds. Pop them, catch the golden stars, keep your streak alive."
     accent = (255, 132, 170)
-    versus = True
+    versus = own_half = True
     medals = (60, 120, 200)
     COUNT = 26
 
@@ -561,7 +561,7 @@ class WhackAMole(Game):
     hint = "Bonk the moles when they pop up"
     description = "Cheeky moles at the funfair. Helmets need two hits, golden ones are worth more, and a gold rush ends every round."
     accent = (255, 176, 80)
-    versus = True
+    versus = own_half = True
     medals = (30, 70, 120)
     SPOTS = ((190, 380), (490, 360), (790, 360), (1090, 380), (150, 600), (440, 610), (840, 610), (1130, 600))
     FINALE = 14  # seconds at the end when most moles are golden
@@ -664,7 +664,7 @@ class FruitSlice(Game):
     hint = "Slice the fruit, mind the bombs"
     description = "Fruit flies through the air. Swipe through it with a fast hand, and leave the bombs alone."
     accent = (255, 110, 96)
-    versus = True
+    versus = own_half = True
     medals = (40, 80, 130)
     HALF = {0: 3, 1: 4, 2: 5, 6: 6, 7: 7}
     JUICE = {0: (255, 70, 80), 1: (255, 170, 40), 2: (255, 60, 90), 6: (255, 224, 90), 7: (160, 230, 70)}
