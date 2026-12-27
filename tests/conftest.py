@@ -11,6 +11,7 @@ import pytest
 from motion_games import config
 from motion_games.engine.gl import GLError
 from motion_games.gfx import GfxEngine
+from motion_games.network import Ways
 from motion_games.scenes import SCENES
 from motion_games.studio import Studio
 
@@ -36,6 +37,16 @@ def gfx():
         pytest.skip(f"no OpenGL ES 2: {error}")
     yield engine
     pygame.quit()
+
+
+@pytest.fixture()
+def ways():
+    """How phones get here, with a hotspot or without one, beside another network or not. Nothing of it exists."""
+    def make(hotspot=True, addresses=(), wifi=""):
+        return Ways.of({"ssid": "TestNet", "password": "example-password", "portal_url": "http://192.168.4.1", "ap_enabled": hotspot,
+                        "addresses": list(addresses), "wifi": wifi})
+
+    return make
 
 
 @pytest.fixture()

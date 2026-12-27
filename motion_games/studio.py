@@ -163,6 +163,7 @@ class Studio:
         self.first_password = ""  # of the admin, on display until somebody has signed in with it
         self.temp_str, self.power_ok = "n/a", True
         self.toast = ("", (255, 255, 255), 0.0)
+        self.ways = None  # how a phone gets here (network.Ways). None until somebody has looked
         # Local time minus time.monotonic(), told by a phone: the Pi has no clock of its own.
         self.clock_shift = None
 

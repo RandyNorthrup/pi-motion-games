@@ -25,6 +25,7 @@ from motion_games.audio import SoundEngine
 from motion_games.auth import AuthManager
 from motion_games.gfx import GfxEngine
 from motion_games.navigation import Callout, WayOut
+from motion_games.network import Lookout
 from motion_games.overlays import ConnectCard, Messages
 from motion_games.program import Program, is_open
 from motion_games.scenes import CATEGORIES, SCENES
@@ -214,7 +215,8 @@ class Show:
             stamp = studio.last_tracking_ts
             room.view_mode, room.players = studio.view_mode, 2 if studio.play_mode == "2p" else 1
             room.mirror_alpha = studio.mirror_alpha / 100
-            room.touch, room.code = studio.touch_menu, studio.menu_code and studio.phones != "host"
+            room.touch, room.ways = studio.touch_menu, studio.ways
+            room.code = studio.menu_code and studio.phones != "host" and not studio.show_qr_overlay  # the card says more, in the same place
             room.invited, room.untouched = studio.turns.invited, now - studio.touched
             if now - studio.latest_cam_ts > CAMERA_LOST:
                 problem = "No picture from the camera. Check its cable."
@@ -273,8 +275,8 @@ class Show:
             self.callout.draw()
         if self.curtain > 0:
             self.messages.curtain("", scene.accent, self.curtain)
-        if studio.show_qr_overlay:
-            self.connect.draw(studio.first_password)
+        if studio.show_qr_overlay and room.ways is not None:
+            self.connect.draw(room.ways, studio.first_password)
         self.messages.draw(now, studio.toast, "" if scene.category == "setup" else room.problem)
         return True
 
@@ -315,6 +317,7 @@ def main(arguments=None):
     vision = VisionProcess(studio) if options.demo is None else SimulatedVision(studio, options.demo)
     vision.start()
     Telemetry(studio).start()
+    Lookout(studio).start()
     server = start_studio_server(studio, catalog(), auth, vision=vision, categories=CATEGORIES, port=options.port)
     if studio.touch_menu and not studio.autoplay:
         studio.open_scene(MENU)

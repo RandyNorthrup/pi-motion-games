@@ -449,20 +449,27 @@ function stream(image, on) {
   else if (!on) image.removeAttribute("src");
 }
 
-/* How another phone gets here. The hotspot of the Raspberry Pi may come and go. */
+/* How another phone gets here. The networks of the Raspberry Pi come and go, so this is asked again and again. */
+let known = "";
 async function ways() {
-  const wifi = await get("/api/admin/wifi");
-  $("join").hidden = !wifi.hotspot;
+  const wifi = await get("/api/admin/wifi"), now = JSON.stringify(wifi);
+  if (now === known) return;
+  known = now;
+  const [network, address] = wifi.other || [];
   text("wifi-name", wifi.ssid);
   text("wifi-password", wifi.password ? `Password: ${wifi.password}` : "");
   text("wifi-address", wifi.address.replace("http://", ""));
-  const other = !wifi.hotspot ? `The phone has to be in the same ${wifi.wifi ? `Wi-Fi: ${wifi.wifi}` : "network"}.`
-    : wifi.other ? `Already in ${wifi.other[0]}? Open ${wifi.other[1]}` : "";
-  $("other-way").hidden = !other;
-  text("other-way", other);
-  const now = encodeURIComponent(`${wifi.hotspot} ${wifi.address}`); // another picture for another way
-  if (wifi.hotspot) $("code-wifi").src = `/api/qr/wifi.png?${now}`;
-  $("code-address").src = `/api/qr/url.png?${now}`;
+  text("near-name", network || "");
+  text("near-address", address || "");
+  text("other-way", !wifi.address ? "The Raspberry Pi has no network at the moment." : address ? `A phone in ${network} only needs the first code. Any other one joins the Wi-Fi first.`
+    : wifi.hotspot ? "" : `The phone has to be in the same ${wifi.wifi ? `Wi-Fi: ${wifi.wifi}` : "network"}.`);
+  $("other-way").hidden = !$("other-way").textContent;
+  for (const [figure, image, name, there] of [["near", "code-near", "other", address], ["join", "code-wifi", "wifi", wifi.hotspot], ["page", "code-address", "url", wifi.address]]) {
+    $(figure).hidden = !there;
+    if (!there) continue;
+    $(image).onerror = () => { known = ""; }; // the next look gets it again
+    $(image).src = `/api/qr/${name}.png?t=${Date.now()}`;
+  }
   $("new-pin").placeholder = wifi.player_pin_required ? "A PIN is set. Leave empty to remove it." : "No PIN";
 }
 
@@ -629,4 +636,5 @@ setInterval(() => {
   if (document.hidden) return;
   if (me.authenticated) refresh(); else get("/api/auth/me").catch(() => {});
 }, POLL);
+setInterval(() => { if (!document.hidden && isAdmin() && tab === "system") loadAccess(); }, 3000);
 start();

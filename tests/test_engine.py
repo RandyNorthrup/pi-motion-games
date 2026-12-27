@@ -2,10 +2,10 @@
 
 import gc
 
+import cv2
 import numpy as np
 import pytest
 
-from motion_games import overlays
 from motion_games.engine import gl as G
 from motion_games.engine.render import READ_H, READ_W, Texture
 from motion_games.gfx import ASSETS_DIR
@@ -180,38 +180,54 @@ def test_a_broken_shader_says_why(gfx):
         gfx.ren.shader("precision mediump float; void main() { gl_FragColor = nonsense; }")
 
 
-def test_messages_and_the_connect_card_draw(gfx):
+def test_messages_and_the_connect_card_draw(gfx, ways):
     messages, card = Messages(gfx), ConnectCard(gfx)
     for draw in (lambda: messages.draw(1.0, ("Hello", (120, 200, 255), 3.0), "The camera has moved."), messages.paused,
-                 lambda: messages.curtain("Koi Pond", (90, 200, 240), 0.8), card.draw, lambda: card.draw("ABCD-EFGHJ")):
+                 lambda: messages.curtain("Koi Pond", (90, 200, 240), 0.8), lambda: card.draw(ways()), lambda: card.draw(ways(), "ABCD-EFGHJ")):
         gfx.ren.clear()
         draw()
         assert gfx.ren.screenshot().std() > 5
         gfx.ren.present()
 
 
-def test_the_connect_card_follows_the_network(gfx, monkeypatch):
-    network = {"ssid": "TestNet", "password": "example-password", "portal_url": "http://192.168.4.1", "eth_url": "http://192.168.1.20", "ap_enabled": True}
-    monkeypatch.setattr(overlays, "load_wifi_info", lambda: dict(network))
-    card, words, text = ConnectCard(gfx), [], gfx.text
-    monkeypatch.setattr(card, "LOOK", 0.0)
+def read_codes(picture, columns):
+    """What a phone reads in each of these parts of the picture, from left to right."""
+    reader = cv2.QRCodeDetector()
+    return [reader.detectAndDecode(cv2.resize(np.ascontiguousarray(picture[:, left:right]), None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST))[0] for left, right in columns]
+
+
+def test_the_connect_card_follows_the_network(gfx, ways, monkeypatch):
+    card, words, text, join = ConnectCard(gfx), [], gfx.text, "WIFI:T:WPA;S:TestNet;P:example-password;;"
     monkeypatch.setattr(gfx, "text", lambda line, *rest, **more: (words.append(line), text(line, *rest, **more)))
 
-    def codes():
-        """How many codes there are on the card."""
+    def look(now, *columns):
         words.clear()
         gfx.ren.clear()
-        card.draw()
-        row = gfx.ren.screenshot()[250:430].astype(int)
+        card.draw(now)
+        seen = read_codes(gfx.ren.screenshot(), columns)
         gfx.ren.present()
-        return sum(((part.min(2) > 250).mean() > 0.3) for part in (row[:, 310:510], row[:, 540:740], row[:, 770:970]))
+        return seen
 
-    assert codes() == 2 and "TestNet" in words and "192.168.4.1" in words
-    assert codes() == 2 and not words, "it is painted once"
-    network |= {"wifi": "Home", "addresses": ["http://192.168.1.20"]}
-    assert codes() == 2 and "In Home: 192.168.1.20" in words
-    network["ap_enabled"] = False
-    assert codes() == 1 and "192.168.1.20" in words and "TestNet" not in words and "Your phone has to be in the same Wi-Fi: Home" in words
+    both, middle = ((250, 570), (710, 1030)), ((480, 800),)
+    hotspot = ways()
+    assert look(hotspot, *both) == [join, "http://192.168.4.1"] and "TestNet" in words and "192.168.4.1" in words
+    assert look(hotspot, *both) == [join, "http://192.168.4.1"] and not words, "it is painted once"
+    assert look(ways(addresses=["http://192.168.1.20"], wifi="Home"), (75, 395), (472, 792), (878, 1198)) == ["http://192.168.1.20", join, "http://192.168.4.1"]
+    assert "Phone in Home" in words and "Any other phone" in words, "phones in the other network get a code of their own"
+    assert look(ways(False, ["http://192.168.1.77"], "Home"), *middle) == ["http://192.168.1.77"], "a new address"
+    assert "TestNet" not in words and "Your phone has to be in the same Wi-Fi: Home" in words
+    assert look(ways(False), *middle) == [""] and "There is no network at the moment." in words and not any("192.168" in line for line in words)
+
+
+def test_the_connect_card_keeps_the_pictures_of_codes_that_stay(gfx, ways):
+    card = ConnectCard(gfx)
+    pictures = []
+    for now in ways(), ways(addresses=["http://192.168.1.20"]):
+        gfx.ren.clear()
+        card.draw(now)
+        gfx.ren.present()
+        pictures.append(card.codes)
+    assert len(pictures[1]) == 3 and all(pictures[1][text] is picture for text, picture in pictures[0].items())
 
 
 def test_kept_quads_look_the_same_again(gfx):

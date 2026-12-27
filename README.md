@@ -78,7 +78,9 @@ sudo pi-motion-games/scripts/setup_pi_ap.sh
 
 The script turns the Wi-Fi chip of the Pi into a hotspot and starts the studio with every boot. The wired network stays as it is. The script can be run again at any time and keeps the Wi-Fi password. `MS_WIFI_SSID` and `MS_WIFI_PASS` choose a name and a password.
 
-With Pi Home, the hotspot belongs to the home screen: it can be on together with a Wi-Fi or a cable, or be off. The script then leaves the network alone, and the codes on the picture show the way that works at the moment.
+With Pi Home, the hotspot belongs to the home screen: it can be on together with a Wi-Fi or a cable, or be off. The script then leaves the network alone.
+
+The codes on the picture always show the way that works at the moment, and follow a change within a few seconds. With the hotspot beside another network there is a code for phones in each of them. Without any network the picture says so.
 
 ## First steps
 
