@@ -76,7 +76,7 @@ The controls also offer a playlist that changes scenes by itself (on a floor it 
 
 - A Raspberry Pi 3 Model B+, the model it is tuned and tested on, or a newer one, with Raspberry Pi OS Lite. With the camera tracking two simulated players, every scene averages 57 to 60 frames per second in 1280 × 720 there, most of them a steady 60. Give the board a heatsink or a small fan: without one it reaches its temperature limit and slows down for moments.
 - A power supply with 5.1 V and 2.5 A or more, made for the Raspberry Pi. A webcam draws up to 500 mA of that. With the charger of a tablet, a 3 B+ slowed down to less than half, and games ran at 50 instead of 60 pictures a second. The controls say when the power is too weak. A USB hub with its own power supply for the webcam helps as well.
-- To play with your hands and feet: a USB webcam that sees the whole picture. A second webcam, facing the players, is optional and serves the mirror view. With several cameras the calibration finds the one that sees the picture, and the controls let you choose.
+- To play with your hands and feet: a USB webcam that sees the whole picture. A second webcam, facing the players, is optional and serves the mirror view. With several cameras the calibration finds the one that sees the picture, and the controls let you choose. The studio knows a camera again when it is in another USB port. Two of the same kind without a serial number are told apart by their ports.
 - To play without a camera: a touch screen, a mouse, or one to four game controllers.
 - A projector or a screen.
 
@@ -108,7 +108,7 @@ The codes on the picture always show the way that works at the moment, and follo
 3. Sign in as admin. The card with the codes disappears. The controls, or <kbd>i</kbd> on a keyboard at the Pi, bring it back, without the password.
 4. With a camera, follow the setup: aim the camera so that all four edges of the picture are visible, then calibrate. The picture turns black and white a few times, shows nine dots, and then patches of color. Keep out of it until that is done, about fifteen seconds.
 
-Calibrate again whenever the camera or the projector has moved, or when the room has become much brighter. The studio notices that and says so. Some projectors cover part of the picture with an information bar right after they start. Wait until it is gone.
+Calibrate again whenever the camera or the projector has moved, or when the room has become much brighter. The studio notices that and says so. When a camera comes back in another port, it first compares the picture with what the camera sees, which takes a few seconds, and until then nothing in the picture can be touched through the camera. If the calibration still fits, it stays. If not, the menu shows *Calibrate the camera*: one tap, or <kbd>A</kbd> on a controller. Some projectors cover part of the picture with an information bar right after they start. Wait until it is gone.
 
 Guests can choose scenes, pause, and change volume and speed while it is their turn. A PIN for guests is optional. Everything else needs the admin password. To replace a lost one, delete `~/.motion_games_auth.json` on the Pi and restart it with `sudo systemctl restart motion-games`. The first start begins again, with the settings and calibration as they were.
 

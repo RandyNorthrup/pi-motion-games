@@ -173,6 +173,30 @@ def test_people_in_front_of_it_do_not_make_a_calibration_wrong():
     assert model.proven, "nobody has told where they are"
 
 
+def test_many_people_in_front_of_it_are_left_out_where_somebody_knows_them():
+    model, picture, seen = still_model()
+    seen, mask = seen.copy(), np.zeros((90, 160), np.uint8)
+    seen[:, 40:] = np.random.default_rng(5).uniform(0, 60, (90, 120))       # a crowd in bright clothes, over three quarters of the picture
+    mask[:, 40:] = 255
+    watch(model, picture, seen, 4, mask=mask)
+    assert model.proven and model.aligned
+    model.reset()
+    watch(model, picture, seen, 4)
+    assert not model.proven, "without the mask they decide"
+
+
+def test_what_moves_does_not_judge_a_still_picture():
+    model, picture, _ = still_model()
+    gain, shown = np.full((90, 160), 0.4, np.float32), []
+    for i in range(4 * RATE):       # most of the picture runs, and the camera is later than the model thinks
+        now, moving = (i + 1) / RATE, picture.copy()
+        moving[:, 40:] = np.roll(picture[:, 40:], 3 * i, axis=1)
+        model.add_scene(now, moving)
+        shown.append(gain * model.scenes[-1][1])
+        model.compare(now, np.clip(30 + shown[max(0, i - 12)], 0, 255).astype(np.uint8), 1 / RATE)
+    assert model.proven and model.aligned
+
+
 def test_a_new_picture_is_compared_only_once_the_camera_can_have_seen_it():
     model, menu, seen = still_model()
     _, pond, later = still_model("koi_pond")

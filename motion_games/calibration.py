@@ -75,7 +75,7 @@ def saved(surface, camera="", cameras=()):
                 return transform, corners, record.get("status", "Calibrated"), light, sure
         except (KeyError, TypeError, ValueError, OSError, zipfile.BadZipFile):
             log.warning("the saved %s calibration is damaged or from an older version", surface)
-    return None, None, MISSING, None
+    return None, None, MISSING, None, True
 
 
 def confirm(surface, camera):

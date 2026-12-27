@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pi-motion-games"
-version = "3.3.1"
+version = "3.3.2"
 description = "Interactive floor and wall projections for the Raspberry Pi: 30 games and worlds that react to people, tracked with a webcam and controlled from a phone"
 readme = "README.md"
 license = { text = "MIT" }
