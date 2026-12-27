@@ -106,6 +106,7 @@ async function enter() {
   }
   all(".admin").forEach((e) => { e.hidden = !isAdmin(); });
   all(".guest").forEach((e) => { e.hidden = isAdmin(); });
+  if (!isAdmin()) $("weak").hidden = true;
   if (isAdmin()) {
     const now = new Date();
     post("/api/admin/clock", { local_seconds: now.getTime() / 1000 - now.getTimezoneOffset() * 60 });
@@ -419,12 +420,14 @@ function showAdmin() {
     b.setAttribute("aria-pressed", String(Object.entries(size).every(([k, v]) => status[k] === v)));
   });
   $("home").hidden = !status.home;
+  $("weak").hidden = status.power_ok !== false;
+  $("weak-test").hidden = !status.home;
   const facts = {
     Picture: `${Math.round(status.game_fps || 0)} frames per second`,
     Camera: status.cam_fps ? `${Math.round(status.cam_fps)} frames per second` : "no picture",
     "People tracked": String(status.blobs ?? 0),
     Temperature: status.temp,
-    "Power supply": status.power_ok ? "good" : "too weak: use a 5 V, 2.5 A supply",
+    "Power supply": status.power_ok ? "good" : "too weak, see above",
   };
   const list = $("facts");
   if (!list.children.length) for (const name of Object.keys(facts)) {
