@@ -19,6 +19,8 @@ The games were part of [Motion Studio](https://github.com/RandyNorthrup/pi-motio
 
 **On the picture.** The studio starts with a menu of large pictures. Stand on one, or touch it on a wall, and the game starts. The small house in the corner leads back to the menu from everywhere. During a round it asks first.
 
+**By touch or with a controller.** Neither needs a camera or any setup: [see below](#play-by-touch-or-with-a-controller).
+
 **With a phone.** Scan the code in the menu and join the Wi-Fi. The games open by themselves, without an app or an account: tap a picture, and it plays. The phone then is the remote, with pause, teams, sound, and *Stop playing*.
 
 ![The menu](docs/screenshots/menu.jpg)
@@ -34,6 +36,21 @@ The games were part of [Motion Studio](https://github.com/RandyNorthrup/pi-motio
 | Friends play without a phone | Nobody can interrupt their round. After it, the first in the line has a turn. |
 
 The admin can always step in, change the length of a turn, or let every phone, or only their own, choose games.
+
+## Play by touch or with a controller
+
+The camera is optional. Plug in a touch screen, a mouse or game controllers, and play. With [Pi Home](https://github.com/RandyNorthrup/pi-home), the screen of a phone or a tablet works too. All of it works at the same time, together with a camera as well.
+
+- **Touch:** a finger is a hand or a foot in the picture. Tap, hold and swipe, with as many fingers and people as the screen can tell apart. In the menu, one tap starts a game. A mouse is a finger while its button is held.
+- **Controller:** any that SDL knows, up to four, plugged in at any time. The first press brings a marker in the color of the player into the picture: red, blue, green or gold. It leaves after 20 seconds without use, and comes back with the next press.
+
+| Control | What it does |
+|---|---|
+| Left stick or cross | walks: animals run away or come closer, balls are kicked, frost and clouds are wiped away, stones carry you |
+| A, X or Y (on PlayStation ✕, □ or △) | touches, steps, hits or throws, in the direction of the stick. Hold it and walk to slice |
+| B or the menu button (on PlayStation ○ or Options) | leads to the menu. During a round it asks first, and pressing it again means yes |
+
+With two teams, players 1 and 3 are red, 2 and 4 are blue, and each team stays on its half where the game is divided. Against the computer, everybody plays for red. On the piano and the globe the marker floats, so only the button touches.
 
 ## What is in it
 
@@ -58,7 +75,8 @@ The controls also offer a playlist that changes scenes by itself (on a floor it 
 ## What you need
 
 - A Raspberry Pi 3 Model B+, the model it is tuned and tested on, or a newer one, with Raspberry Pi OS Lite. With the camera tracking two simulated players, every scene averages 57 to 60 frames per second in 1280 × 720 there, most of them a steady 60. Give the board a heatsink or a small fan: without one it reaches its temperature limit and slows down for moments.
-- A USB webcam that sees the whole picture. A second webcam, facing the players, is optional and serves the mirror view. With several cameras the calibration finds the one that sees the picture, and the controls let you choose.
+- To play with your hands and feet: a USB webcam that sees the whole picture. A second webcam, facing the players, is optional and serves the mirror view. With several cameras the calibration finds the one that sees the picture, and the controls let you choose.
+- To play without a camera: a touch screen, a mouse, or one to four game controllers.
 - A projector or a screen.
 
 ## Installation
@@ -84,10 +102,10 @@ The codes on the picture always show the way that works at the moment, and follo
 
 ## First steps
 
-1. At its first start the studio shows two codes to scan and the first admin password. Join the Wi-Fi **MotionGames** with the first code.
+1. At its first start the studio shows two codes to scan and the first admin password. A tap or a controller puts this card away, and a tap on the codes in the menu brings it back. Join the Wi-Fi **MotionGames** with the first code.
 2. The controls open by themselves, as the login page of a hotel does. If they do not, scan the second code or open <http://192.168.4.1>.
 3. Sign in as admin. The card with the codes disappears. The controls, or <kbd>i</kbd> on a keyboard at the Pi, bring it back, without the password.
-4. Follow the setup: aim the camera so that all four edges of the picture are visible, then calibrate. The picture turns black and white a few times, shows nine dots, and then patches of color. Keep out of it until that is done, about fifteen seconds.
+4. With a camera, follow the setup: aim the camera so that all four edges of the picture are visible, then calibrate. The picture turns black and white a few times, shows nine dots, and then patches of color. Keep out of it until that is done, about fifteen seconds.
 
 Calibrate again whenever the camera or the projector has moved, or when the room has become much brighter. The studio notices that and says so. Some projectors cover part of the picture with an information bar right after they start. Wait until it is gone.
 
@@ -107,7 +125,7 @@ flowchart LR
   Phone <-- "Wi-Fi hotspot" --> Web
 ```
 
-The camera sees the players and the projected picture at the same time. [`engine/projection.py`](motion_games/engine/projection.py) therefore predicts what the camera should see of the current scene. The calibration has measured how each color looks to the camera and how much light arrives at each spot, and the camera keeps its exposure from then on. Whatever the prediction cannot explain is a person. Scenes receive the result as an *interaction field* ([`engine/field.py`](motion_games/engine/field.py)) and ask it for hundreds of objects at once who touches them and in which direction they are pushed.
+The camera sees the players and the projected picture at the same time. [`engine/projection.py`](motion_games/engine/projection.py) therefore predicts what the camera should see of the current scene. The calibration has measured how each color looks to the camera and how much light arrives at each spot, and the camera keeps its exposure from then on. Whatever the prediction cannot explain is a person. Scenes receive the result as an *interaction field* ([`engine/field.py`](motion_games/engine/field.py)) and ask it for hundreds of objects at once who touches them and in which direction they are pushed. Fingers and controllers ([`hands.py`](motion_games/hands.py)) are added to the same field, so scenes hardly notice the difference.
 
 ## Development
 
