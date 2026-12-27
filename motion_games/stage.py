@@ -54,6 +54,7 @@ class Room:
     code: bool = False    # whether the menu shows how to join with a phone
     ways: object = None   # how a phone gets here at the moment (network.Ways), once that is known
     untouched: float = 0.0  # seconds since somebody used a phone or a key
+    offer: bool = False   # whether a press may start a calibration, because the last one does not fit any more
     blind: bool = False   # whether no camera sees the people, even if that is no problem
     hands: bool = False   # whether somebody plays by touch or with a controller (hands.py)
     button: str = ""      # what stands on the button of the controller in use, if there is one
