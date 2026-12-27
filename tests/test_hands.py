@@ -102,7 +102,7 @@ class Stage:
     # -- controllers
     def plug(self, *numbers, name="Xbox 360 Controller", join=True):
         for number in numbers:
-            self.hands.markers[number] = Marker(SimpleNamespace(name=name))
+            self.hands.markers[number] = Marker(SimpleNamespace(name=name, quit=lambda: None))
             if join:
                 self.push(number)
                 self.run(0.15)
@@ -561,12 +561,20 @@ def test_a_marker_fades_when_nobody_uses_it_and_comes_back_as_the_same_player(st
 def test_a_controller_works_whenever_it_is_plugged_in(stage, monkeypatch):
     stage.open("koi_pond")
     stage.run(8)
-    pad = SimpleNamespace(name="8BitDo", as_joystick=lambda: SimpleNamespace(get_instance_id=lambda: 42))
-    monkeypatch.setattr(hands.controller, "Controller", lambda _index: pad)
+    closed = []
+
+    def plug(_index):
+        pad = SimpleNamespace(name="8BitDo", as_joystick=lambda: SimpleNamespace(get_instance_id=lambda: 42))
+        pad.quit = lambda: closed.append(pad)
+        return pad
+
+    monkeypatch.setattr(hands.controller, "Controller", plug)
     for _ in range(2):  # SDL tells about those that were there at the start twice
         stage.do(pygame.CONTROLLERDEVICEADDED, device_index=0)
     stage.run(STEP)
     assert list(stage.hands.markers) == [42] and "controller" in stage.studio.toast[0].lower()
+    used = stage.hands.markers[42].pad
+    assert len(closed) == 1 and closed[0] is not used
 
     def broken(_index):
         raise pygame.error("not a controller")
@@ -574,6 +582,8 @@ def test_a_controller_works_whenever_it_is_plugged_in(stage, monkeypatch):
     monkeypatch.setattr(hands.controller, "Controller", broken)
     stage.do(pygame.CONTROLLERDEVICEADDED, device_index=1)
     assert len(stage.hands.markers) == 1
+    stage.do(pygame.CONTROLLERDEVICEREMOVED, instance_id=42)
+    assert closed[-1] is used, "otherwise its file stays open for good"
 
 
 def test_events_of_unknown_controllers_and_fingers_are_harmless(stage):
@@ -829,10 +839,12 @@ def test_a_finger_that_stays_keeps_its_flipper_up(stage):
 
 def test_a_tap_is_a_punch_and_a_marker_at_the_top_blocks(stage):
     scene = stage.begin("robot_boxing", play_mode="1p")
+    scene.cool[0], scene.punch[0] = 0.24, [0.1, 9.0]        # the robots spar while nobody plays, and one has just struck
+    scene.start(stage.room)
     scene.brain, scene.punch[1] = 100.0, [9.0, 9.0]
     stage.down(1000, 500)  # the whole screen belongs to the only player
     stage.run(0.1)
-    assert min(scene.punch[0]) < 0.2 and min(scene.punch[1]) > 1
+    assert min(scene.punch[0]) < 0.12 and min(scene.punch[1]) > 1
     stage.up()
     stage.plug(0)
     stage.run(0.5)

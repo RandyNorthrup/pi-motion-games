@@ -262,12 +262,16 @@ class Hands:
         except pygame.error as error:
             log.warning("cannot use a controller: %s", error)
             return
-        if number not in self.markers:
+        if number in self.markers:
+            pad.quit()          # SDL tells about those that were there at the start twice
+        else:
             self.markers[number], self.arrived = Marker(pad), True
             log.info("controller: %s", pad.name)
 
     def _unplug(self, event):
-        self.markers.pop(event.instance_id, None)
+        marker = self.markers.pop(event.instance_id, None)
+        if marker is not None:
+            marker.pad.quit()      # pygame keeps its file open otherwise
 
     def _button_down(self, event):
         marker = self.markers.get(event.instance_id)

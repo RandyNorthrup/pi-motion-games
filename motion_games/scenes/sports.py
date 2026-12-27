@@ -781,7 +781,7 @@ class RobotBoxing(Duel):
 
     def start(self, room):
         self.health[:], self.down[:] = [100.0, 100.0], [0.0, 0.0]
-        self.guard[:], self.combo[:], self.plan = [0.0, 0.0], [0, 0], 0.0
+        self.guard[:], self.combo[:], self.cool[:], self.plan = [0.0, 0.0], [0, 0], [0.0, 0.0], 0.0
 
     def ambient(self, dt, room):
         self._robots(dt, [self.rng.random() < dt * 0.8, self.rng.random() < dt * 0.8], False)

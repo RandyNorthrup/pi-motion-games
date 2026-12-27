@@ -547,6 +547,10 @@ async function showCameras() {
   for (const camera of cameras) {
     const button = document.createElement("button");
     const picture = Object.assign(document.createElement("img"), { alt: "", src: `/api/admin/camera_snap.jpg?cam_id=${encodeURIComponent(camera.id)}&t=${Date.now()}` });
+    let tries = 0;
+    picture.onerror = () => {   // a camera needs a moment to start, and when it changes jobs
+      if (++tries < 12) setTimeout(() => { if (picture.isConnected && $("wizard").open && step === 1) picture.src = picture.src.replace(/&t=.*/, `&t=${Date.now()}`); }, 700);
+    };
     button.append(picture, camera.label);
     button.setAttribute("aria-pressed", String(camera.id === current));
     button.onclick = async () => {

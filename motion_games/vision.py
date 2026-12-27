@@ -169,7 +169,9 @@ def _open_v4l_capture(cam_id: str | int | None, exposure: tuple | None = None):
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAM_W)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAM_H)
     cap.set(cv2.CAP_PROP_FPS, 30)
-    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    # One picture waits while another one is looked at. With a single buffer the camera lost every picture that came
+    # a moment too early, and somebody who moved was seen 20 times a second instead of 30.
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 2)
     # Grab 1 warmup frame then lock 30 FPS + fixed focus (must run post-open on C920)
     cap.read()
     dev_path = target if isinstance(target, str) else f"/dev/video{target}"

@@ -129,7 +129,13 @@ def test_a_bad_view_is_not_accepted():
     seen = camera_view(calibration.GRID_POINTS)
     assert calibration.solve(seen[:6], calibration.GRID_POINTS[:6]) is None, "too few dots"
     assert calibration.solve(np.random.default_rng(1).uniform(0, 240, (9, 2)), calibration.GRID_POINTS) is None, "dots that do not fit"
-    assert calibration.solve(seen + 90, calibration.GRID_POINTS) is None, "part of the picture is out of view"
+
+
+def test_corners_out_of_view_have_names():
+    seen = camera_view(calibration.GRID_POINTS)
+    assert not calibration.out_of_view(calibration.solve(seen, calibration.GRID_POINTS)[1])
+    assert calibration.out_of_view(calibration.solve(seen + (45, 0), calibration.GRID_POINTS)[1]) == ["top right"]
+    assert calibration.out_of_view(calibration.solve(seen + 90, calibration.GRID_POINTS)[1]) == ["top right", "bottom right", "bottom left"]
 
 
 def test_corners_marked_by_hand_are_kept_for_each_surface(studio):
@@ -167,8 +173,9 @@ def test_a_dot_is_located_below_pixel_accuracy():
 class Wall:
     """A display with odd colors on an uneven wall, and a camera that sees it at an angle. Stands in for renderer and vision."""
 
-    def __init__(self, studio, adapts=False, person=False):
+    def __init__(self, studio, adapts=False, person=False, cameras=None):
         self.studio, self.adapts, self.person, self.noise = studio, adapts, person, np.random.default_rng(5)
+        self.cameras = {number: cv2.getPerspectiveTransform(corners, calibration.GRID_CORNERS) for number, corners in (cameras or {}).items()}
         self.transform = cv2.getPerspectiveTransform(CORNERS, calibration.GRID_CORNERS)
         self.shown, self.lens = np.zeros((720, 1280, 3), np.float32), 1.0
         studio.latest_cam_ts, studio.active_cam_id = 1e9, studio.screen_cam_id
@@ -181,12 +188,12 @@ class Wall:
         if dot is not None:
             cv2.circle(self.shown, dot, 52, (255, 255, 255), -1)
 
-    def pump_events(self, _studio):
-        pass
+    def pump_events(self, studio):
+        studio.active_cam_id = studio.screen_cam_id
 
     def view(self, _gfx, _studio, _settle, count=3):
         light = (0.2 * self.shown[..., 0] + 0.5 * self.shown[..., 1] + 0.3 * self.shown[..., 2]) ** 2 / 255
-        grid_to_camera = np.linalg.inv(self.transform) @ np.diag([240 / 1280, 135 / 720, 1])
+        grid_to_camera = np.linalg.inv(self.cameras.get(self.studio.screen_cam_id, self.transform)) @ np.diag([240 / 1280, 135 / 720, 1])
         seen = cv2.warpPerspective(cv2.GaussianBlur(light, (9, 9), 0), grid_to_camera, (320, 240), flags=cv2.INTER_AREA)
         seen *= 0.8 - 0.2 * np.sin(np.arange(320, dtype=np.float32) / 40)
         time_, gain = self.studio.exposure
@@ -222,6 +229,48 @@ def test_a_calibration_measures_place_and_colors(studio, wall):
     assert np.allclose(again.light.gain, studio.light.gain, atol=1e-3) and again.exposure == studio.exposure
     studio.apply({"view_mode": "mirror"})
     assert studio.light is None and studio.exposure is None
+
+
+def two_cameras(studio):
+    studio.detected_cameras = [{"id": number, "dev": number, "port": f"USB {number}", "label": number} for number in ("1", "2")]
+    studio.assign_cameras(screen="1", player="2")
+
+
+def test_a_failed_calibration_says_which_corner_is_missing(studio, wall):
+    turned = np.float32(((38, 30), (400, 20), (270, 205), (52, 214)))
+    assert not calibration.run(wall(cameras={studio.screen_cam_id: turned}), studio)
+    assert studio.toast[0] == studio.calib_status == "The camera does not see the top right corner. Move it back or turn it a little."
+
+
+def test_a_camera_that_misses_the_tip_of_a_corner_is_good_enough(studio, wall):
+    assert calibration.run(wall(cameras={studio.screen_cam_id: CORNERS - np.float32((0, 38))}), studio)
+    assert studio.calib_status == "Calibrated, accurate to 1 px. The camera does not see the top left corner, so nothing can be touched there."
+    assert studio.toast[0].startswith("Calibrated. The camera does not see the top left corner") and studio.light is not None
+    assert 0 < calibration.unseen(studio.homography) < calibration.LARGEST_GAP
+    assert Studio(SCENES).homography is not None, "and it is there again after a restart"
+
+
+@pytest.mark.parametrize("far", [0, 38])
+def test_a_camera_that_sees_everything_comes_before_one_that_misses_a_corner(studio, wall, far):
+    two_cameras(studio)
+    cameras = {"1": CORNERS - np.float32((0, 38)), "2": CORNERS + np.float32((3, 0)) - np.float32((0, far))}
+    assert calibration.run(wall(cameras=cameras), studio)
+    assert jobs(studio) == (("1", "2") if far else ("2", "1"))
+    assert np.abs(studio.cam_quad - cameras[studio.screen_cam_id]).max() < 2 and studio.exposure == studio.light.exposure
+
+
+def test_the_camera_that_comes_closest_is_the_one_to_aim(studio, wall):
+    two_cameras(studio)
+    both = wall(cameras={"1": CORNERS + np.float32((75, 46)), "2": CORNERS + np.float32((0, 46))})
+    assert not calibration.run(both, studio)
+    assert studio.toast[0] == "The camera at USB 2 does not see 2 corners of the picture. Move it back or turn it a little." and studio.screen_cam_id == "2" and studio.player_cam_id == "1"
+
+
+def test_a_camera_that_has_been_calibrated_keeps_its_job(studio, wall):
+    two_cameras(studio)
+    calibration.apply_corners(studio, CORNERS.tolist())
+    both = wall(cameras={"1": CORNERS + np.float32((75, 46)), "2": CORNERS + np.float32((0, 46))})
+    assert not calibration.run(both, studio) and studio.screen_cam_id == "1" and studio.homography is not None
 
 
 @pytest.mark.parametrize("trouble", ["adapts", "person"])
@@ -306,7 +355,7 @@ def test_calibration_finds_the_camera_that_sees_the_picture(studio, monkeypatch)
     def measure(_gfx, state, others):
         asked.append(state.screen_cam_id)
         result = calibration.solve(camera_view(calibration.GRID_POINTS), calibration.GRID_POINTS) if state.screen_cam_id == "picture" else None
-        return result, f"{state.screen_cam_id} sees nothing", {"players": 0, "door": 4}.get(state.screen_cam_id, 9)
+        return result, "" if result else f"{state.screen_cam_id} sees nothing", ({"players": 0, "door": 4}.get(state.screen_cam_id, 9), 0)
 
     monkeypatch.setattr(calibration, "_measure", measure)
     monkeypatch.setattr(calibration, "_measure_light", lambda *_: None)
@@ -318,7 +367,7 @@ def test_calibration_finds_the_camera_that_sees_the_picture(studio, monkeypatch)
     studio.look_for_cameras()
     studio.assign_cameras(screen="players")
     assert not calibration.run(None, studio) and studio.calib_status == "door sees nothing", "the best view is what helps to aim"
-    assert studio.screen_cam_id == "players" and not studio.calibrating
+    assert jobs(studio) == ("door", "players") and not studio.calibrating, "and it is the one that the controls show"
 
 
 def test_too_little_power_is_said_and_one_moment_of_it_is_not(tmp_path):
