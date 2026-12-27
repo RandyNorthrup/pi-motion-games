@@ -1,13 +1,15 @@
 """Playing without a camera: fingers, a mouse and game controllers."""
 
 import math
+import time
 from types import SimpleNamespace
 
 import numpy as np
 import pygame
 import pytest
 
-from motion_games import hands
+from motion_games import app, hands
+from motion_games import studio as studio_module
 from motion_games.app import Show
 from motion_games.engine.field import FRESH, SHARED, Field, Layer
 from motion_games.hands import BODY, FINGER, HOMES, IDLE, Finger, Hands, Marker, screens, still_down
@@ -129,10 +131,13 @@ class Stage:
 
 
 @pytest.fixture()
-def stage(gfx, studio):
+def stage(gfx, studio, monkeypatch):
     studio.apply({"view_mode": "wall"})
     studio.open_scene("menu")
-    return Stage(gfx, studio)
+    stage = Stage(gfx, studio)
+    for module in app, studio_module:        # one clock for all. On a busy computer the real one runs ahead of the played frames, and new scenes wait for it
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: stage.now, time=time.time, sleep=time.sleep))
+    return stage
 
 
 def at(x, y):
