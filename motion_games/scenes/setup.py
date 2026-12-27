@@ -13,6 +13,7 @@ class CameraCheck(Scene):
     description = "Shows where the camera sees people. Use it to aim the camera, before and after calibration."
     accent = (92, 214, 124)
     music = ""
+    floats = gentle = True
 
     def build(self):
         self.seen = Texture.from_array(self.ren, np.zeros((90, 160, 3), np.uint8))

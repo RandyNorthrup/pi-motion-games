@@ -24,6 +24,7 @@ from motion_games import calibration
 from motion_games.audio import SoundEngine
 from motion_games.auth import AuthManager
 from motion_games.gfx import GfxEngine
+from motion_games.hands import Hands
 from motion_games.navigation import Callout, WayOut
 from motion_games.network import Lookout
 from motion_games.overlays import ConnectCard, Messages
@@ -42,9 +43,12 @@ FADE_OUT, FADE_IN = 0.22, 0.45
 SETTLE = 0.35           # seconds without contacts after a scene change
 STALE = 0.18            # tracking results older than this do not count
 CAMERA_LOST = 2.5
+CAMERA_START = 8        # seconds a camera may take after the start
 MENU = "menu"
 MENU_REST = 30          # seconds without anybody until the program goes on from the menu
 RESULT = 5              # seconds to look at a result before the next one takes over
+BY_HAND = 300           # seconds after a touch or a controller during which nobody misses the camera
+HALF_RATE = 0.024       # seconds between two changes of the field by hand: every second frame, as with a camera
 # Seconds without a sign of the player until the remote is free: with its page open on a phone, and without.
 PATIENCE_MENU, PATIENCE_GAME, PATIENCE_SCENE, PATIENCE_BLIND = (60, 30), (120, 60), (300, 90), (600, 300)
 
@@ -104,8 +108,11 @@ class Show:
         self.studio, self.gfx, self.sound = studio, gfx, sound
         self.room, self.program, self.messages = Room(studio.field), Program(), Messages(gfx)
         self.connect, self.way_out, self.callout = ConnectCard(gfx), WayOut(gfx), Callout(gfx, sound)
+        self.hands = gfx.hands = Hands(gfx)
         self.scene, self.curtain, self.quiet_until = None, 1.0, 0.0
-        self._started = self._field_ts = time.monotonic()
+        self._started = self._field_ts = self._put_at = time.monotonic()
+        self._handled = False  # whether somebody who plays by hand is in the field
+        self._wants_out = False
 
     # -- scenes -------------------------------------------------------------------
     def open(self, scene_id):
@@ -127,6 +134,7 @@ class Show:
         self.sound.music(cls.music)
         self.quiet_until = time.monotonic() + SETTLE
         self.way_out.reset()
+        self.hands.enter()
 
     def _change(self, dt):
         """Work the curtain. Returns True while the old scene still has to leave."""
@@ -165,15 +173,38 @@ class Show:
             if mode:
                 studio.apply({"play_mode": mode})
             studio.open_scene(name)
+        elif scene.id == MENU and scene.card:
+            scene.card, studio.show_qr_overlay = False, True
+        elif self._wants_out:
+            self._go_back()
         elif self._has_way_out():
-            if way_out.update(dt, self.room, getattr(scene, "phase", "") in ("wait", "over")):
-                self.sound.play("flip")
-                studio.turns.left()
-                studio.open_scene(MENU)
+            if way_out.update(dt, self.room, self._between_rounds()):
+                self._leave()
         else:
             way_out.reset()
+        self._wants_out = False
         if not way_out.asking and self.callout.update(dt, self.room, studio.turns.called(now), studio.touch_menu and not self.room.problem):
             studio.turns.answer(now)
+
+    def _between_rounds(self):
+        return getattr(self.scene, "phase", "") in ("wait", "over")
+
+    def _leave(self):
+        self.sound.play("flip")
+        self.studio.turns.left()
+        self.studio.open_scene(MENU)
+
+    def _go_back(self):
+        """A controller has a button for the way out. During a round it asks first, and the second press is the answer."""
+        if self.scene.id == MENU:
+            self.scene.back()
+        elif not self.studio.touch_menu:
+            pass  # games are chosen elsewhere
+        elif self.way_out.asking or self._between_rounds() or not self._has_way_out():
+            self._leave()
+        else:
+            self.sound.play("flip")
+            self.way_out.ask()
 
     def _has_way_out(self):
         studio = self.studio
@@ -189,7 +220,8 @@ class Show:
         seen = room.present > 0 and room.absent < 1.5 and not studio.paused and not menu
         if seen and phase == "play":
             studio.turns.playing(now)
-        patience = PATIENCE_BLIND if room.problem and not menu else PATIENCE_MENU if menu else PATIENCE_SCENE if phase is None else PATIENCE_GAME
+        alone = room.blind and now - self.hands.used_at > BY_HAND
+        patience = PATIENCE_BLIND if alone and not menu else PATIENCE_MENU if menu else PATIENCE_SCENE if phase is None else PATIENCE_GAME
         pause = studio.paused or phase in (None, "wait") or phase == "over" and scene.phase_age > RESULT
         news = studio.turns.update(now, seen=seen, pause=pause, limit=limit, patience=patience)
         if news:
@@ -203,13 +235,58 @@ class Show:
                 studio.set_toast(f"{animal(called[0])} plays in {max(1, round(left))}", seconds=0.5)
 
     # -- people -------------------------------------------------------------------
+    def _trouble(self, now):
+        """Why no camera can see the people. Hold the lock."""
+        studio = self.studio
+        if now - studio.latest_cam_ts > CAMERA_LOST:
+            return "No picture from the camera. Check its cable."
+        if studio.view_mode == "mirror":
+            return ""
+        if studio.homography is None:
+            return "The camera is not calibrated yet. Start the calibration in the controls."
+        return "" if studio.aligned else "The camera has moved, or the light has changed a lot. Calibrate again."
+
+    def _by_hand(self, now):
+        """Whether nobody needs a camera, because there are other ways to play. The test picture for the camera wants to know everything."""
+        if self.scene.category == "setup" and self.scene.id != MENU:
+            return False
+        return now - self.hands.used_at < BY_HAND or self.hands.ready and not self.studio.detected_cameras
+
+    def _hands(self, dt, now):
+        """Those who play by touch or with a controller. Returns the contacts, and those of them that belong into the field."""
+        studio, room, hands, scene = self.studio, self.room, self.hands, self.scene
+        contacts = hands.update(dt, now, scene)
+        if hands.used_at == now:
+            studio.touched = now
+        if hands.arrived:
+            hands.arrived = False
+            if now - self._started > CAMERA_START:
+                studio.set_toast("A new controller! Press a button to join in.", "good")
+        card = studio.show_qr_overlay and room.ways is not None
+        if now < self.quiet_until or card:
+            taps, back = hands.take()
+            if card and (taps or back):
+                studio.show_qr_overlay = False  # it covers everything, and the menu brings it back
+            hands.forget()
+            contacts, room.taps = [], []
+        else:
+            room.taps, self._wants_out = hands.take()
+        room.hands = hands.somebody(now)
+        room.button = hands.button if hands.players else ""
+        walks = not scene.floats and not self.way_out.asking
+        room.standing = [marker for marker in hands.players if not marker.touching] if walks and contacts else []
+        return contacts, [contact for contact in contacts if contact.touching or walks]
+
     def _look(self, dt, now):
-        """Take over the newest tracking results."""
+        """Take over the newest tracking results, and add who plays by hand."""
         studio, room = self.studio, self.room
+        contacts, present = self._hands(dt, now)
         with studio.lock:
-            fresh = now - studio.last_tracking_ts < STALE and studio.tracked_scene == studio.scene_id and now > self.quiet_until
+            trouble = self._trouble(now)
+            by_hand = bool(trouble) and self._by_hand(now)  # what a camera sees that is not calibrated would only disturb
+            fresh = now - studio.last_tracking_ts < STALE and studio.tracked_scene == studio.scene_id and now > self.quiet_until and not by_hand
             mirror = studio.view_mode == "mirror"
-            room.blobs = list(studio.latest_blobs) if fresh else []
+            room.blobs = [*studio.latest_blobs, *contacts] if fresh else contacts
             found = studio.latest_field if fresh else None
             room.mirror = studio.latest_mirror_rgb if mirror else None
             stamp = studio.last_tracking_ts
@@ -218,25 +295,27 @@ class Show:
             room.touch, room.ways = studio.touch_menu, studio.ways
             room.code = studio.menu_code and studio.phones != "host" and not studio.show_qr_overlay  # the card says more, in the same place
             room.invited, room.untouched = studio.turns.invited, now - studio.touched
-            if now - studio.latest_cam_ts > CAMERA_LOST:
-                problem = "No picture from the camera. Check its cable."
-            elif mirror:
-                problem = ""
-            elif studio.homography is None:
-                problem = "The camera is not calibrated yet. Start the calibration in the controls."
-            elif not studio.aligned:
-                problem = "The camera has moved, or the light has changed a lot. Calibrate again."
-            else:
-                problem = ""
+            room.blind = bool(trouble)
             # The camera needs a moment after the start.
-            room.problem = studio.problem = problem if now - self._started > 8 else ""
+            room.problem = studio.problem = trouble if not by_hand and now - self._started > CAMERA_START else ""
         # The field follows the camera, not the display.
         room.news = stamp != self._field_ts or found is None
         self._field_ts = stamp
-        if found is None:
+        if present or self._handled:
+            self._feel(present, found, now)
+        elif found is None:
             room.field.fade(min(0.1, dt))
         elif room.news:
             room.field.adopt(found)
+
+    def _feel(self, present, found, now):
+        """Put those who play by hand into the field, on top of what the camera has found."""
+        room = self.room
+        new = room.taps or not present or any(not contact.trail for contact in present)
+        room.news = bool(new) or found is not None and room.news or now - self._put_at > HALF_RATE
+        if room.news:
+            self._handled, self._put_at = bool(present), now
+            room.field.adopt(self.hands.layer.put(present, found), calm=not present and found is None)
 
     # -- frames -------------------------------------------------------------------
     def frame(self, dt, now):
@@ -246,6 +325,7 @@ class Show:
         self.sound.enabled, self.sound.music_on, self.sound.volume = studio.audio_on and not studio.asleep, studio.music_on, studio.volume / 100
         self.sound.update()
         if studio.asleep:
+            self.hands.forget()
             gfx.ren.clear()
             return False
         self._autoplay(dt)
@@ -273,6 +353,7 @@ class Show:
             self.way_out.draw()
         if not self.way_out.asking:
             self.callout.draw()
+        self.hands.draw()
         if self.curtain > 0:
             self.messages.curtain("", scene.accent, self.curtain)
         if studio.show_qr_overlay and room.ways is not None:

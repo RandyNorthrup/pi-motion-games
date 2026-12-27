@@ -14,6 +14,7 @@ RAINBOW = np.array([(255, 92, 108), (255, 158, 66), (255, 214, 72), (110, 214, 1
                     (222, 116, 240)], np.float32)
 # Cells of the "ui" sheet.
 TROPHY, STAR, CROWN, HEART, CLOCK, HAND, FEET, POPPER, MEDAL = range(9)
+EDGE = 44.0  # how close the marker of a controller gets to the edge
 
 
 def clamp(value, low=0.0, high=1.0):
@@ -53,10 +54,15 @@ class Room:
     code: bool = False    # whether the menu shows how to join with a phone
     ways: object = None   # how a phone gets here at the moment (network.Ways), once that is known
     untouched: float = 0.0  # seconds since somebody used a phone or a key
+    blind: bool = False   # whether no camera sees the people, even if that is no problem
+    hands: bool = False   # whether somebody plays by touch or with a controller (hands.py)
+    button: str = ""      # what stands on the button of the controller in use, if there is one
+    taps: list = attribute(default_factory=list)      # where fingers have tapped and buttons were pressed since the last frame
+    standing: list = attribute(default_factory=list)  # the markers of controllers that stand in the picture without touching it
     invited: int | None = None  # the animal of the phone that has its turn and should choose a game
 
     def advance(self, dt):
-        if self.field.coverage > 0.0015:
+        if self.hands or self.field.coverage > 0.0015:
             self.present += dt
             self.absent = 0.0
         else:
@@ -188,6 +194,9 @@ class Scene:
     accent = (90, 200, 240)
     description = ""
     music = "calm"
+    # How it feels to play with a controller or by touch.
+    floats = False      # whether the marker of a controller touches nothing on its way, only while its button is held
+    gentle = False      # whether a touch comes down softly. Elsewhere it has the force of a stomp or a slap
 
     def __init__(self, gfx, sound):
         self.gfx, self.ren, self.sound = gfx, gfx.ren, sound
@@ -208,6 +217,10 @@ class Scene:
 
     def clear(self):
         """Wipe whatever the players left behind."""
+
+    def area(self, _number):
+        """Where the marker of this player may go: left, top, right and bottom."""
+        return EDGE, EDGE, W - EDGE, H - EDGE
 
     # Called by the main loop.
     def advance(self, dt, room):
@@ -258,6 +271,7 @@ class Game(Scene):
     seconds = 75
     versus = False      # can be played by two teams, one on each half of the screen
     computer = False    # the computer takes the place of a missing second team
+    own_half = False    # whether each of two teams stays on its half
     medals = (20, 45, 80)  # points for one, two and three stars
     noun = "points"
 
@@ -270,6 +284,16 @@ class Game(Scene):
         self._shown = [0.0, 0.0]
         self._bump = [0.0, 0.0]
         super().__init__(gfx, sound)
+
+    def area(self, number):
+        """With two teams, the first and third player are red and the others blue."""
+        left, top, right, bottom = super().area(number)
+        if not (self.teams and self.own_half):
+            return left, top, right, bottom
+        return (left, top, W / 2 - EDGE, bottom) if self.team_of(number) == 0 else (W / 2 + EDGE, top, right, bottom)
+
+    def team_of(self, number):
+        return number % 2
 
     # Subclasses fill these in.
     def start(self, room):
@@ -379,8 +403,9 @@ class Game(Scene):
         gfx.text(self.name, W / 2, H / 2 - 62, 92, self.accent, scale=size, fit=800)
         gfx.text(self.hint, W / 2, H / 2 + 14, 36, edge=None, fit=790)
         nod = math.sin(self.age * 5) * 8
-        self.fx.ui.draw(FEET if room.view_mode == "floor" else HAND, W / 2 - 150, H / 2 + 76 + nod, 74)
-        gfx.text("Step in to play!" if room.view_mode == "floor" else "Wave to play!", W / 2 - 100, H / 2 + 78, 36, GOLD, align=0)
+        feet = room.view_mode == "floor" and not room.blind
+        self.fx.ui.draw(FEET if feet else HAND, W / 2 - 150, H / 2 + 76 + nod, 74)
+        gfx.text("Step in to play!" if feet else "Touch to play!" if room.blind else "Wave to play!", W / 2 - 100, H / 2 + 78, 36, GOLD, align=0)
 
     def hud(self):
         """The display during a round, made of quads only: images, plates and lettering."""
