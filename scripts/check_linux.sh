@@ -3,7 +3,8 @@
 # Windows accept shaders that Mesa refuses, so do this before anything goes to a device. On a PC with Windows it runs in WSL:
 #   wsl bash scripts/check_linux.sh                         everything, about nine minutes
 #   wsl bash scripts/check_linux.sh tests/test_bodies.py    what stands here goes to pytest
-# It needs python3 with venv, and libEGL and libGLESv2 from Mesa. It works in a copy and leaves the repository alone.
+# It needs python3 with venv, and libEGL and libGLESv2 from Mesa. With gcc, the headers of libdrm and a graphics device it also finds
+# out whether every shader fits into the chip of a Raspberry Pi 3 (tests/test_chip.py). It works in a copy and leaves the repository alone.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="${XDG_CACHE_HOME:-$HOME/.cache}/motion-games-check"
@@ -37,4 +38,4 @@ print("graphics:", context.glGetString(gl.RENDERER).decode(), "|", version)
 if "Mesa" not in version:
     raise SystemExit("This is not Mesa, so it proves nothing about the Raspberry Pi.")
 P
-"$work/venv/bin/python" -m pytest -q -p no:cacheprovider "$@"
+"$work/venv/bin/python" -m pytest -q -rs -p no:cacheprovider "$@"

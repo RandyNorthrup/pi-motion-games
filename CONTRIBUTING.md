@@ -11,7 +11,7 @@ python -m pytest
 
 CI runs the same. The tests draw every scene with the real renderer in a hidden window. Without OpenGL ES 2 those tests are skipped. On a Linux machine without a display, use `xvfb-run -a python -m pytest`.
 
-Before anything goes to a device, run the tests with Mesa as well, which draws on the Raspberry Pi. It refuses shaders that the drivers of Windows accept. On a PC with Windows that works in WSL, without a window:
+Before anything goes to a device, run the tests with Mesa as well, which draws on the Raspberry Pi. It refuses shaders that the drivers of Windows accept, and its compiler for the chip of the Raspberry Pi 3 says which ones do not fit. On a PC with Windows that works in WSL, without a window:
 
 ```bash
 wsl bash scripts/check_linux.sh
