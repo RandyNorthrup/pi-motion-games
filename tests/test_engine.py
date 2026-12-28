@@ -1,6 +1,9 @@
 """The renderer, checked by looking at the pixels it produces."""
 
+import ast
 import gc
+from pathlib import Path
+import re
 
 import cv2
 import numpy as np
@@ -228,6 +231,20 @@ def test_the_connect_card_keeps_the_pictures_of_codes_that_stay(gfx, ways):
         gfx.ren.present()
         pictures.append(card.codes)
     assert len(pictures[1]) == 3 and all(pictures[1][text] is picture for text, picture in pictures[0].items())
+
+
+FUNCTIONS = "abs|ceil|clamp|cos|cross|degrees|distance|dot|exp|exp2|floor|fract|inversesqrt|length|log|log2|max|min|mix|mod|normalize|pow|radians|reflect|sign|sin|smoothstep|sqrt|step|tan"
+
+
+def test_no_shader_uses_the_name_of_a_function_for_something_else():
+    """Then the function is gone. Windows does not mind, but the Raspberry Pi refuses to draw anything."""
+    found, wrong = 0, []
+    for file in Path(ASSETS_DIR).parent.rglob("*.py"):
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and re.search(r"gl_FragColor|gl_Position|\bvec[234]\(", node.value):
+                found += 1
+                wrong += [(file.name, name) for name in re.findall(rf"\b({FUNCTIONS})\b(?!\s*\()", re.sub(r"//.*", "", node.value))]
+    assert found > 15 and not wrong
 
 
 def test_kept_quads_look_the_same_again(gfx):

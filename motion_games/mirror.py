@@ -44,9 +44,9 @@ void main() {
         vec4 room = texture2D(t3, at);
         room.r += texture2D(t4, at).r - 0.50196;
         float unsure = min(4.0 * rim, 1.0) * room.a * (1.0 - 0.8 * smoothstep(0.78, 0.95, edge.r));
-        vec2 step = vec2(1.0 / 128.0, 1.0 / 72.0);
-        vec2 rise = vec2(texture2D(t2, at + vec2(step.x, 0.0)).r - texture2D(t2, at - vec2(step.x, 0.0)).r,
-                         texture2D(t2, at + vec2(0.0, step.y)).r - texture2D(t2, at - vec2(0.0, step.y)).r);
+        vec2 place = vec2(1.0 / 128.0, 1.0 / 72.0);
+        vec2 rise = vec2(texture2D(t2, at + vec2(place.x, 0.0)).r - texture2D(t2, at - vec2(place.x, 0.0)).r,
+                         texture2D(t2, at + vec2(0.0, place.y)).r - texture2D(t2, at - vec2(0.0, place.y)).r);
         vec2 further = at + rise / (length(rise) + 0.05) * vec2(7.0 / 640.0, 7.0 / 360.0);
         vec3 inside = vec3(texture2D(t0, further).r, texture2D(t1, further).ra);
         vec3 contrast = inside - room.rgb;
