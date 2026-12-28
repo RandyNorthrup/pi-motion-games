@@ -11,6 +11,12 @@ python -m pytest
 
 CI runs the same. The tests draw every scene with the real renderer in a hidden window. Without OpenGL ES 2 those tests are skipped. On a Linux machine without a display, use `xvfb-run -a python -m pytest`.
 
+Before anything goes to a device, run the tests with Mesa as well, which draws on the Raspberry Pi. It refuses shaders that the drivers of Windows accept. On a PC with Windows that works in WSL, without a window:
+
+```bash
+wsl bash scripts/check_linux.sh
+```
+
 ## Adding a scene
 
 1. Write a subclass of `Scene`, or of `Game` for something with rounds and a score, in the fitting module under `motion_games/scenes/`, and add it to `SCENES` at the end of that module. The controls, the program and the tests pick it up from there. [`stage.py`](motion_games/stage.py) explains what a scene can fill in.
