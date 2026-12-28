@@ -49,6 +49,7 @@ class SimulatedVision(threading.Thread):
                 studio.latest_cam_bgr, studio.latest_cam_ts, studio.last_tracking_ts = view, now, now
                 studio.latest_mirror_rgb = cv2.resize(view, (240, 135))
                 studio.tracked_scene, studio.cam_fps, studio.aligned = studio.scene_id, 30.0, True
+                studio.proven = studio.calib_number
                 if studio.homography is None:
                     studio.homography, studio.calib_status = np.eye(3, dtype=np.float32), "Simulated players"
                 if now - studio.last_preview_request < 2:

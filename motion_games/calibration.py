@@ -15,7 +15,7 @@ import numpy as np
 
 from . import config
 from .engine.projection import H as MODEL_H, W as MODEL_W, Light, around, beyond
-from .vision import CAM_H, CAM_W, GRID_H, GRID_W, SCALE_X, SCALE_Y, SCREEN_H, SCREEN_W, rectifying_maps
+from .vision import CAM_H, CAM_W, GRID_H, GRID_W, SCALE_X, SCALE_Y, SCREEN_H, SCREEN_W, recognize, rectifying_maps
 
 log = logging.getLogger(__name__)
 
@@ -57,22 +57,33 @@ def _unpack(text):
     return light
 
 
-def saved(surface, camera="", plugged_in=()):
-    """(homography camera -> grid, corners in the camera picture, description, measured light or None).
+def saved(surface, camera="", cameras=()):
+    """(homography camera -> grid, corners in the camera picture, description, measured light or None, whether it is sure to fit).
 
-    A calibration belongs to its camera. If that one is not plugged in any more, it has
-    probably only been put into another socket.
+    A calibration belongs to its camera, and it holds while that one stays in its socket. In another one it may have
+    a new place in the room as well. If the camera is not plugged in at all, it may be one that nobody recognizes.
+    Then the calibration has to prove itself. That goes for those of older versions too, which knew only the socket.
     """
     record = config.load().get("calibrations", {}).get(surface)
-    if record and (record.get("camera", camera) == camera or record["camera"] not in plugged_in):
+    owner = recognize(record.get("camera", camera), record.get("place", ""), cameras) if record else None
+    if record and (owner is None or owner["id"] == camera):
         try:
             transform, corners = np.array(record["H"], np.float32), np.array(record["cam_quad"], np.float32)
             light = _unpack(record["light"]) if record["light"] else None
             if transform.shape == (3, 3) and corners.shape == (4, 2):
-                return transform, corners, record.get("status", "Calibrated"), light
+                sure = record.get("place") is not None and (owner is None and not cameras or owner is not None and owner["place"] == record["place"])
+                return transform, corners, record.get("status", "Calibrated"), light, sure
         except (KeyError, TypeError, ValueError, OSError, zipfile.BadZipFile):
             log.warning("the saved %s calibration is damaged or from an older version", surface)
-    return None, None, MISSING, None
+    return None, None, MISSING, None, True
+
+
+def confirm(surface, camera):
+    """The calibration has proved to fit this camera where it is now."""
+    records = config.load().get("calibrations", {})
+    if surface in records:
+        records[surface] |= {"camera": camera["id"], "place": camera["place"]}
+        config.update(calibrations=records)
 
 
 def _use(state, surface, *found):
@@ -83,8 +94,10 @@ def _use(state, surface, *found):
 
 def store(state, surface, transform, corners, status, light=None):
     records = config.load().get("calibrations", {})
+    camera = state.camera(state.screen_cam_id)
     records[surface] = {
-        "H": transform.tolist(), "cam_quad": corners.tolist(), "status": status, "camera": state.screen_cam_id,
+        "H": transform.tolist(), "cam_quad": corners.tolist(), "status": status,
+        "camera": state.screen_cam_id, "place": "" if camera is None else camera["place"],
         "light": "" if light is None else _pack(light),
     }
     config.update(calibrations=records, setup_complete=True)

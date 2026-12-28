@@ -10,6 +10,10 @@ A calibration measures ``gain`` and ``table`` (see ``Light``), and the camera
 keeps its exposure from then on. The light of the room is learned per pixel
 while nobody covers it, and the delay is found by matching changes in the scene
 with changes in the camera. Whatever the prediction cannot explain is a player.
+
+All that is worth nothing if the camera has a new place. A lively scene shows it,
+because its changes appear where they should not. A picture that stands still
+shows it as well: small areas of it look like the same areas in the camera, or not.
 """
 
 from collections import deque
@@ -24,6 +28,12 @@ DELAY_STEPS = np.arange(0.0, 0.36, 0.03)
 DEFAULT_DELAY = 0.12
 WARMUP = 0.7            # seconds of scene and camera data before contacts count
 GAP = 0.2               # seconds without news of the display, after which nobody knows what the camera should see
+TILE = 15, 20           # rows and columns of the areas in which a still picture is compared
+LOOKS = 0.5             # seconds between two such looks
+STILL = 3.0             # gray levels by which the light of an area may change within a moment and still stand still
+DETAIL = 3.0            # variance in gray levels that the camera needs in an area to recognize anything there
+ENOUGH = 8              # areas that make a judgment
+FITS, MISSES = 0.35, 0.2    # agreement from which on a still picture is in its place, and below which it is not
 FULL = 250              # gray level at which the camera is blinded. More light makes no difference there.
 _FINE = 33              # colors per channel in the lookup table: enough to do without interpolation
 # Square kernels are separable. On the Pi a round 9 x 9 one takes four times as long.
@@ -72,6 +82,26 @@ def beyond(seen, high, low):
     return cv2.max(cv2.max(cv2.subtract(seen, high), cv2.subtract(low, seen)), 0.0)
 
 
+def _tiles(image):
+    """Mean of each area."""
+    high, wide = TILE
+    return image.reshape(H // high, high, W // wide, wide).mean((1, 3))
+
+
+def alike(seen, light, where):
+    """How much a camera picture looks like the light of the display, -1..1, or None if too few areas say anything.
+
+    Only the fine pattern counts, because lamps and the edge of a beam make soft differences. Of all areas the middle
+    one decides: people cover some of them, and a carpet has a pattern of its own.
+    """
+    seen, light = (image - cv2.blur(image, (15, 15)) for image in (seen, light))
+    own, shown, both = _tiles(seen * seen), _tiles(light * light), _tiles(seen * light)
+    where = where & (shown > DETAIL)
+    if np.count_nonzero(where) < ENOUGH:
+        return None
+    return float(np.median(both[where] / np.sqrt(own[where] * shown[where] + 1e-6)))
+
+
 def _extremes(near):
     high, low = near[0][2], near[0][3]
     for scene in near[1:]:
@@ -102,12 +132,19 @@ class ProjectionModel:
         self._noise = np.full((H, W), 4.0, np.float32)
         self._crowded = self._pending = 0.0
         self.fit = None         # agreement of camera and scene, -1..1, None while unknown
+        self.still = None       # the same for a picture that stands still
+        self._looked, self._good = 0.0, 0
         self.blinded = 0.0      # share of the picture that is too bright for the camera, over a few seconds
 
     @property
     def aligned(self):
-        """False once scene changes clearly do not show up where they should, or hardly show up at all."""
-        return (self.fit is None or self.fit > 0.10) and self.blinded < 0.3
+        """False once the picture clearly is not where it should be, or hardly shows up at all."""
+        return (self.fit is None or self.fit > 0.10) and (self.still is None or self.still > MISSES) and self.blinded < 0.3
+
+    @property
+    def proven(self):
+        """True once the camera has seen the picture where the calibration says."""
+        return self._good >= 2 and self.aligned
 
     # -- scene side ------------------------------------------------------------
     def add_scene(self, stamp, rgb):
@@ -190,6 +227,28 @@ class ProjectionModel:
             self._learn(room, colors, outside, lit, empty if warming else mask, self._pending, warming)
             self._pending = 0.0
         return empty if warming or not self.aligned else mask
+
+    def compare(self, stamp, image, dt, mask=None):
+        """Now and then: whether a rectified gray camera image shows the scene in its place. ``mask``: where people are."""
+        self._looked += dt
+        index = self._shown(stamp - self.delay)
+        before = self._shown(stamp - self.delay - 0.25)
+        if self._looked < LOOKS or before is None:
+            return
+        until = self.scenes[index + 1][0] if index + 1 < len(self.scenes) else stamp - self.delay
+        if until - self.scenes[index][0] > GAP:
+            return  # nobody knows what the display showed
+        self._looked = 0.0
+        light = self.scenes[index][1]
+        # What moves is not where it was, and it leaves the judgment to its changes (_find_delay).
+        where = _tiles(cv2.absdiff(light, self.scenes[before][1])) < STILL
+        if mask is not None:
+            where &= _tiles((mask > 0).astype(np.float32)) < 0.2
+        found = alike(image.astype(np.float32), light if self.light is None else cv2.multiply(self.light.gain, light), where)
+        if found is None:
+            return
+        self.still = found if self.still is None else self.still + (found - self.still) * 0.3
+        self._good = self._good + 1 if found > FITS else 0
 
     @staticmethod
     def _common_shift(rest):

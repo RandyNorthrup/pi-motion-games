@@ -1,5 +1,6 @@
 """Finding people in the camera picture, and the process that does it."""
 
+from pathlib import Path
 from types import SimpleNamespace
 import threading
 import time
@@ -8,7 +9,7 @@ import cv2
 import numpy as np
 import pytest
 
-from motion_games import vision_worker
+from motion_games import vision, vision_worker
 from motion_games.engine.field import SHARED, Field
 from motion_games.engine.projection import Light, ProjectionModel, plain_table
 from motion_games.simulation import SimulatedVision
@@ -111,6 +112,127 @@ def test_a_camera_that_looks_elsewhere_is_noticed():
     mask = stage.run(12)
     assert not stage.model.aligned
     assert not mask.any(), "without a match nobody may be detected"
+
+
+# -- a camera with a new place ---------------------------------------------------------------
+def still_model(name="menu", share=1.0, light=True):
+    """A model, a picture that stands still, and the light of it in the camera."""
+    picture = cv2.imread(str(Path(__file__).parent.parent / "docs/screenshots" / f"{name}.jpg"))
+    picture = (cv2.cvtColor(cv2.resize(picture, (160, 90), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB) * share).astype(np.uint8)
+    gain = np.full((90, 160), 0.4, np.float32)
+    model = ProjectionModel(Light(plain_table(), gain, np.zeros_like(gain), (333, 0)) if light else None)
+    model.add_scene(0.0, picture)
+    return model, picture, gain * model.scenes[-1][1]
+
+
+def watch(model, picture, seen, seconds, start=0.0, mask=None):
+    noise = np.random.default_rng(2)
+    for i in range(round(seconds * RATE)):
+        now = start + (i + 1) / RATE
+        model.add_scene(now, picture)
+        model.compare(now, np.clip(30 + seen + noise.normal(0, 1.5, seen.shape), 0, 255).astype(np.uint8), 1 / RATE, mask)
+
+
+def elsewhere(seen, zoom=1.0, x=0.0, y=0.0):
+    move = np.float32([[zoom, 0, 80 * (1 - zoom) + x], [0, zoom, 45 * (1 - zoom) + y]])
+    return cv2.warpAffine(seen, move, (160, 90), borderMode=cv2.BORDER_REFLECT)
+
+
+@pytest.mark.parametrize("light", [True, False])
+@pytest.mark.parametrize("name", ["menu", "koi_pond", "light_trails", "thin_ice"])
+def test_a_picture_that_stands_still_shows_whether_the_calibration_fits(name, light):
+    model, picture, seen = still_model(name, light=light)
+    assert model.aligned and not model.proven, "nobody knows yet"
+    watch(model, picture, seen, 2.5)
+    assert model.proven and model.aligned
+    for wrong in elsewhere(seen, 1.45), elsewhere(seen, 0.7), elsewhere(seen, x=14, y=5), np.zeros_like(seen):
+        model.reset()
+        watch(model, picture, wrong, 2.5)
+        assert not model.proven and not model.aligned
+
+
+def test_a_camera_that_somebody_pushes_is_noticed_in_a_calm_picture():
+    model, picture, seen = still_model()
+    watch(model, picture, seen, 3)
+    assert model.proven
+    watch(model, picture, elsewhere(seen, x=20), 8, start=3)
+    assert not model.aligned and not model.proven
+
+
+def test_a_dark_picture_proves_nothing_and_accuses_nobody():
+    model, picture, seen = still_model("light_trails", share=0.06)
+    watch(model, picture, elsewhere(seen, 1.45), 5)
+    assert model.still is None and model.aligned and not model.proven
+
+
+def test_people_in_front_of_it_do_not_make_a_calibration_wrong():
+    model, picture, seen = still_model()
+    seen = seen.copy()
+    seen[20:, 15:45] = seen[30:, 90:120] = 5
+    watch(model, picture, seen, 4)
+    assert model.proven, "nobody has told where they are"
+
+
+def test_many_people_in_front_of_it_are_left_out_where_somebody_knows_them():
+    model, picture, seen = still_model()
+    seen, mask = seen.copy(), np.zeros((90, 160), np.uint8)
+    seen[:, 40:] = np.random.default_rng(5).uniform(0, 60, (90, 120))       # a crowd in bright clothes, over three quarters of the picture
+    mask[:, 40:] = 255
+    watch(model, picture, seen, 4, mask=mask)
+    assert model.proven and model.aligned
+    model.reset()
+    watch(model, picture, seen, 4)
+    assert not model.proven, "without the mask they decide"
+
+
+def test_what_moves_does_not_judge_a_still_picture():
+    model, picture, _ = still_model()
+    gain, shown = np.full((90, 160), 0.4, np.float32), []
+    for i in range(4 * RATE):       # most of the picture runs, and the camera is later than the model thinks
+        now, moving = (i + 1) / RATE, picture.copy()
+        moving[:, 40:] = np.roll(picture[:, 40:], 3 * i, axis=1)
+        model.add_scene(now, moving)
+        shown.append(gain * model.scenes[-1][1])
+        model.compare(now, np.clip(30 + shown[max(0, i - 12)], 0, 255).astype(np.uint8), 1 / RATE)
+    assert model.proven and model.aligned
+
+
+def test_a_new_picture_is_compared_only_once_the_camera_can_have_seen_it():
+    model, menu, seen = still_model()
+    _, pond, later = still_model("koi_pond")
+    watch(model, menu, seen, 3)
+    for i in range(RATE):       # the camera is a quarter of a second behind
+        now = 3 + (i + 1) / RATE
+        model.add_scene(now, pond)
+        model.compare(now, np.clip(30 + (seen if i < 8 else later), 0, 255).astype(np.uint8), 1 / RATE)
+        assert model.aligned and model.still > 0.5
+
+
+def test_a_camera_is_what_its_maker_and_its_serial_number_say(tmp_path):
+    for name, serial in ("video0", "INVENTED1"), ("video2", None), ("video4", ""):
+        usb = tmp_path / "usb" / name
+        (usb / "interface").mkdir(parents=True)
+        for part, text in (("idVendor", "046d"), ("idProduct", "08e5"), ("serial", serial)):
+            if text is not None:
+                (usb / part).write_text(f"{text}\n", encoding="utf-8")
+    names = {}
+    for name in ("video0", "video2", "video4", "video9"):
+        folder = tmp_path / "usb" / name if (tmp_path / "usb" / name).exists() else tmp_path / "nothing"
+        names[name] = vision.usb_name(folder)
+    assert names == {"video0": "usb:046d:08e5:INVENTED1", "video2": "", "video4": "", "video9": ""}
+
+
+@pytest.mark.parametrize(("serials", "expected"), [
+    (("A1", "B2"), ["usb:A1", "usb:B2"]), (("A1", ""), ["usb:A1", "/path/2"]), (("", ""), ["/path/1", "/path/2"]), (("0001", "0001"), ["/path/1", "/path/2"]),
+])
+def test_cameras_that_cannot_be_told_apart_go_by_their_sockets(monkeypatch, serials, expected):
+    monkeypatch.setattr(vision, "_webcams", lambda: [{"id": f"/path/{n}", "dev": f"/dev/video{n}", "port": "", "label": ""} for n in (1, 2)])
+    monkeypatch.setattr(vision, "_read_usb_name", lambda dev: f"usb:{serials[int(dev[-1]) - 1]}" if serials[int(dev[-1]) - 1] else "")
+    cameras = vision.discover_cameras()
+    assert [camera["id"] for camera in cameras] == expected and [camera["place"] for camera in cameras] == ["/path/1", "/path/2"]
+    for camera in cameras:      # the settings may name any of them
+        assert vision._resolve_device_target(camera["id"]) == vision._resolve_device_target(camera["place"]) == camera["dev"]
+    assert vision._resolve_device_target("usb:unknown") is None
 
 
 # -- the simple tracker, for mirrors and surfaces that are not calibrated ----------------

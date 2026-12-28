@@ -50,6 +50,7 @@ class Menu(Scene):
         self.game = None        # chosen, but the number of teams is still open
         self.chosen = None      # (scene, play mode or None) for the show to open
         self.phones, self.card = Spot(W / 2, PHONES, 860, 168), False  # a tap there asks the show for the large card with the codes
+        self.repair, self.wants_calibration = Spot(W - 116, 62, 208, 92), False    # shown while the camera does not see the picture in its place
         self.since = self.slid = self.quiet = 0.0
         self.saving, self.awake = 0.0, 1.0      # seconds of the screen saver, and since its end
         self.saver = Saver(self.ren)
@@ -106,6 +107,9 @@ class Menu(Scene):
         self._rest(dt, room)
         if room.taps and room.code and self.game is None and self.phones.tapped(room.taps):
             self.card = True
+        elif room.taps and room.offer and self.game is None and self.repair.tapped(room.taps):
+            self.sound.play("go")
+            self.wants_calibration = True
         elif self.chosen is not None or room.problem or not room.touch:
             pass
         elif self.game is None:
@@ -202,6 +206,8 @@ class Menu(Scene):
                     self.gfx.draw(self.gfx.disc, W / 2 + (i - (self.pages - 1) / 2) * 30, 502, 18 if here else 12, color=GOLD if here else SOFT, alpha=1 if here else 0.6)
             if touch:
                 self._show_how(room)
+            if room.offer:
+                self._offer()
         else:
             self._teams()
             self._arrow(self.arrows[0], math.pi)
@@ -234,6 +240,13 @@ class Menu(Scene):
                 self.fx.ui.draw(sign, W / 2 + 26 - wide / 2 - 44, 120 + math.sin(self.age * 5) * 6, 62)
         elif self.game is not None:
             gfx.text("Who plays?", W / 2, 122, 34)
+
+    def _offer(self):
+        """The one press that repairs the touches of a camera."""
+        spot = self.repair
+        self.gfx.plate(spot.x, spot.y, spot.w, spot.h, (196, 84, 30), 0.95, 40)
+        self.gfx.text("Calibrate", spot.x, spot.y - 14, 32, fit=spot.w - 28)
+        self.gfx.text("the camera", spot.x, spot.y + 20, 24, fit=spot.w - 28)
 
     def _cards(self):
         gfx, slide = self.gfx, (1 - ease(self.slid / 0.3)) * 130 * self.way

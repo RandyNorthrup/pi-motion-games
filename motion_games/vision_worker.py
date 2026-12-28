@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 
 SCENE_SLOTS, FRAME_SLOTS = 32, 4
 SETTINGS = (
-    "view_mode", "screen_cam_id", "player_cam_id", "exposure", "light", "calibrating", "scene_id", "track_mode",
+    "view_mode", "screen_cam_id", "player_cam_id", "exposure", "light", "calib_number", "calibrating", "scene_id", "track_mode",
     "threshold", "bright_threshold", "min_area", "smoothing", "flip_h", "floor_rotate_180", "homography", "cam_quad",
 )
 SCENE = np.dtype([("serial", "<i8"), ("stamp", "<f8"), ("rgb", "u1", (SCENE_H, SCENE_W, 3))])
@@ -44,7 +44,7 @@ class _WorkerState(SimpleNamespace):
         self.latest_cam_bgr = self.latest_mirror_rgb = self.latest_mask = self.latest_flow = None
         self.latest_cam_ts = self.preview_ts = self.last_tracking_ts = self.last_preview_request = 0.0
         self.latest_blobs, self.debug_jpeg, self.tracked_scene = [], b"", None
-        self.cam_fps, self.active_cam_id, self.aligned = 0.0, None, True
+        self.cam_fps, self.active_cam_id, self.aligned, self.proven = 0.0, None, True, None
         self._shared, self._pipe, self._seen, self._slot = shared, pipe, 0, 0
         self._pipe_lock = threading.Lock()
         self._field, self._field_of, self._field_ts = Field(), None, 0.0
@@ -79,7 +79,7 @@ class _WorkerState(SimpleNamespace):
         self.send("frame", {
             "slot": self._slot, "present": present, "active_cam_id": self.active_cam_id, "cam_fps": self.cam_fps,
             "latest_cam_ts": self.latest_cam_ts, "last_tracking_ts": self.last_tracking_ts, "tracked_scene": self.tracked_scene,
-            "aligned": self.aligned,
+            "aligned": self.aligned, "proven": self.proven,
             "preview_ts": self.preview_ts, "debug_jpeg": self.debug_jpeg,
             "blobs": [(b.x, b.y, b.r, b.area, b.vx, b.vy, b.speed) for b in self.latest_blobs],
         })
@@ -196,7 +196,7 @@ class VisionProcess(threading.Thread):
             s.latest_mirror_rgb = frame["mirror"] if present["mirror"] else None
             s.latest_cam_bgr = frame["camera"].copy() if present["camera"] else None
             s.latest_blobs = [MotionBlob(*b) for b in value["blobs"]]
-            for key in ("active_cam_id", "cam_fps", "latest_cam_ts", "last_tracking_ts", "tracked_scene", "aligned", "preview_ts",
+            for key in ("active_cam_id", "cam_fps", "latest_cam_ts", "last_tracking_ts", "tracked_scene", "aligned", "proven", "preview_ts",
                         "debug_jpeg"):
                 setattr(s, key, value[key])
 
