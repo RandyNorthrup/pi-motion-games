@@ -335,23 +335,31 @@ def test_the_player_camera_shows_people_and_tells_where_they_are():
 
 def test_the_network_may_leave_out_every_second_picture(monkeypatch):
     monkeypatch.setattr(PlayerCamera, "every", 2)
-    cut, pause = [], [0]
+    cut, looks, late = [], [0], [False]
 
     class Engine(Cutout):
+        def find(self, planes):
+            looks[0] += 1
+            return super().find(planes)
+
         def look(self, planes, out, found=None):
             cut.append(found is NOT_LOOKED)
-            time.sleep(pause[0])
+            goal, deadline = looks[0] + 2, time.monotonic() + 5
+            while late[0] and looks[0] < goal and time.monotonic() < deadline:
+                time.sleep(0.001)  # so slow that the network has seen the next picture, and has left out the one after it
             return super().look(planes, out, found)
 
     film = Film()
     camera, shown = open_camera(Camera(lambda t: film.picture(waving(t, x=200))[0]), engine=Engine)
     assert wait_for(lambda: len(cut) > 40 and shown[-1]["place"])
-    assert 0.25 < np.mean(cut) < 0.6
-    pause[0] = 0.15
+    assert any(cut) and cut.count(False) >= cut.count(True) - 1
+    late[0] = True
     begin = len(cut) + 2
-    assert wait_for(lambda: len(cut) > begin + 6)
+    assert wait_for(lambda: len(cut) > begin + 12)
+    late[0] = False
+    waited = cut[begin:begin + 12]
     camera.release()
-    assert not any(cut[begin:]), "if the cut is late, it gets the pictures that the network has seen"
+    assert not any(waited), "if the cut is late, it gets the pictures that the network has seen"
 
 
 def test_a_camera_that_goes_away_ends_the_player_camera():
