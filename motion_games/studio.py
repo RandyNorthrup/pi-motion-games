@@ -1,6 +1,7 @@
 """The shared state of the studio, and the table of everything an operator can change."""
 
 from dataclasses import dataclass
+import logging
 import os
 import re
 import threading
@@ -9,7 +10,9 @@ import time
 from . import calibration, config
 from .engine.field import Field
 from .turns import Turns
-from .vision import discover_cameras
+from .vision import discover_cameras, recognize
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -142,7 +145,9 @@ class Studio:
         self._dirty = False
 
         self.detected_cameras = discover_cameras()
-        self._chosen_cameras = saved.get("screen_cam_id") or "", saved.get("player_cam_id") or ""  # they may be unplugged for a while
+        # (camera, its USB socket) for each job. They may be unplugged for a while.
+        self._chosen_cameras = tuple((saved.get(f"{job}_cam_id") or "", saved.get(f"{job}_cam_place") or "") for job in ("screen", "player"))
+        self.calib_number, self.proven = 0, None
         self._assign()
         self.active_cam_id = self.screen_cam_id
         self._load_calibration()
@@ -203,14 +208,31 @@ class Studio:
         if self.view_mode == "mirror":
             self.calibrated(None, None, "The mirror view needs no calibration")
         else:
-            plugged_in = [c["id"] for c in self.detected_cameras]
-            self.calibrated(*calibration.saved(self.view_mode, self.screen_cam_id, plugged_in))
+            self.calibrated(*calibration.saved(self.view_mode, self.screen_cam_id, self.detected_cameras))
 
-    def calibrated(self, transform, corners, status, light=None):
-        """Use a calibration, or none, from now on."""
+    def calibrated(self, transform, corners, status, light=None, sure=True):
+        """Use a calibration, or none, from now on. One that is not ``sure`` has to prove itself before touches count."""
         with self.lock:
             self.homography, self.cam_quad, self.calib_status, self.light = transform, corners, status, light
             self.exposure = None if light is None else light.exposure
+            self.calib_number += 1      # so that nobody mistakes the proof of an earlier one for its own
+            self._sure = sure
+
+    @property
+    def trusted(self):
+        """Whether the calibration is known to fit: camera and socket are the same, or the camera has seen the picture in its place."""
+        return self._sure or self.proven == self.calib_number
+
+    def keep_proof(self):
+        """Remember that a calibration fits its camera in the new place."""
+        with self.lock:
+            if self._sure or not self.trusted or self.calibrating:
+                return
+            self._sure, surface, camera = True, self.view_mode, self.camera(self.screen_cam_id)
+        if camera is not None:
+            calibration.confirm(surface, camera)
+            self.assign_cameras(screen=camera["id"])
+            log.info("the calibration still fits the camera in its new place")
 
     def open_scene(self, scene_id):
         if scene_id not in self.scene_ids:
@@ -222,10 +244,15 @@ class Studio:
         return True
 
     # -- cameras ------------------------------------------------------------------
+    def camera(self, camera_id):
+        """What is known about a camera that is plugged in, or None."""
+        return next((c for c in self.detected_cameras if c["id"] == camera_id), None)
+
     def _assign(self):
         """Give the cameras their jobs: one sees the picture, the other the players. A single one does both."""
         ids = [c["id"] for c in self.detected_cameras]
-        screen, player = self._chosen_cameras
+        found = [recognize(*chosen, self.detected_cameras) for chosen in self._chosen_cameras]
+        screen, player = (saved if known is None else known["id"] for known, (saved, _) in zip(found, self._chosen_cameras, strict=True))
         if screen not in ids:
             # Another one takes its place, but not the one that looks at the players: it would see no picture.
             screen = next((i for i in ids if i != player), screen or (ids + [""])[0])
@@ -242,22 +269,27 @@ class Studio:
             if screen == player:
                 # Whoever takes over the job of the other camera leaves it the own one.
                 screen, player = (screen, before[0]) if screen != before[0] else (before[1], player)
-            self._chosen_cameras = screen, player
+            places = {c["id"]: c["place"] for c in self.detected_cameras}
+            self._chosen_cameras = tuple((camera, places.get(camera, "")) for camera in (screen, player))
             self._assign()
-            self._load_calibration()
-            config.update(screen_cam_id=self.screen_cam_id, player_cam_id=self.player_cam_id)
+            if before != (self.screen_cam_id, self.player_cam_id):
+                self._load_calibration()
+            config.update(**{
+                f"{job}_cam_{what}": value for job, camera in (("screen", self.screen_cam_id), ("player", self.player_cam_id))
+                for what, value in (("id", camera), ("place", places.get(camera, "")))
+            })
 
     def look_for_cameras(self):
         """Notice cameras that come and go."""
         found = discover_cameras()
         with self.lock:
-            old = {c["id"] for c in self.detected_cameras}
-            if old == {c["id"] for c in found}:
+            old, before = {c["id"]: c["place"] for c in self.detected_cameras}, self.camera(self.screen_cam_id)
+            if old == {c["id"]: c["place"] for c in found}:
                 return
             self.detected_cameras = found
-            before = self.screen_cam_id
             self._assign()
-            if self.screen_cam_id != before:
+            now = self.camera(self.screen_cam_id)
+            if now is not None and (before is None or (now["id"], now["place"]) != (before["id"], before["place"])):
                 self._load_calibration()
         for camera in found:
             if camera["id"] not in old:

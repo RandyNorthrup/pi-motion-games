@@ -50,6 +50,46 @@ class MotionBlob:
 
 
 def discover_cameras() -> list[dict]:
+    """The webcams that are plugged in.
+
+    ``id`` is what a camera is: its model and its serial number. It stays the same in another socket. A camera without
+    a serial number, or with one that another camera has as well, is known by its ``place`` instead, the USB socket.
+    """
+    cams = _webcams()
+    names = [_read_usb_name(Path(cam["dev"]).name) for cam in cams]
+    for cam, name in zip(cams, names, strict=True):
+        cam["place"] = cam["id"]
+        if name and names.count(name) == 1:
+            cam["id"] = name
+    return cams
+
+
+def recognize(camera, place, cameras):
+    """The one of ``cameras`` that was saved as ``camera`` at ``place``, or None. Older settings know only the place."""
+    for known in cameras:
+        if known["id"] == camera:
+            return known
+    for known in cameras:
+        # A camera with a name of its own at that place is another one.
+        if known["place"] == camera or known["place"] == place and known["id"] == known["place"]:
+            return known
+    return None
+
+
+def _read_usb_name(dev_name: str) -> str:
+    return usb_name(Path(f"/sys/class/video4linux/{dev_name}/device").resolve().parent)
+
+
+def usb_name(usb: Path) -> str:
+    """Maker, model and serial number of a USB device, or nothing if it has no serial number."""
+    try:
+        maker, model, serial = ((usb / part).read_text(encoding="utf-8", errors="ignore").strip() for part in ("idVendor", "idProduct", "serial"))
+    except OSError:
+        return ""
+    return f"usb:{maker}:{model}:{serial}" if serial else ""
+
+
+def _webcams() -> list[dict]:
     """Enumerate real USB V4L2 webcams by stable /dev/v4l/by-path hardware port."""
     cams = []
     seen_devs = set()
@@ -120,7 +160,7 @@ def _resolve_device_target(cam_id: str | int | None):
         return cam_id
     # Strictly allowlist against OS-discovered V4L2 USB webcams (prevents path injection)
     for cam in discover_cameras():
-        if cam_id == cam["id"] or cam_id == cam["dev"]:
+        if cam_id in (cam["id"], cam["place"], cam["dev"]):
             return cam["dev"]
     return None  # unplugged. Another camera must not take its place unnoticed.
 
@@ -479,6 +519,7 @@ class VisionEngine(threading.Thread):
                 flip_h = self.state.flip_h
                 floor_rot = self.state.floor_rotate_180
                 H, light = self.state.homography, self.state.light
+                number = getattr(self.state, "calib_number", 0)
                 cam_quad = self.state.cam_quad
                 web_active = now - getattr(self.state, "last_preview_request", 0) < 2.0
                 self.state.cutout_problem = "" if view is None else self.cap.problem
@@ -519,8 +560,8 @@ class VisionEngine(threading.Thread):
             if feed is not None:
                 for stamp, rgb in feed():
                     self.model.add_scene(stamp, rgb)
-            model_context = (want_cam, exposure, id(H))
-            if modeled and model_context != self.model_context:
+            model_context = (want_cam, exposure, number, id(H))
+            if reduced and model_context != self.model_context:
                 self.model_context = model_context
                 self.model.reset()
             dyn_mask = self.model.moving() if projection and not modeled and self.model.scenes else None
@@ -561,6 +602,8 @@ class VisionEngine(threading.Thread):
                 mask = np.zeros_like(gray)
             else:
                 mask = self._motion_mask(gray_blur, threshold, projection, dt_cam, recent_gfx_mask, people)
+            if reduced and feed is not None:
+                self.model.compare(now, gray_blur, dt_cam, mask)
             valid_contours = self._candidates(mask, recent_gfx_mask, min_area / area_scale)
 
             flow_gray = cv2.resize(gray, (FLOW_W, FLOW_H), interpolation=cv2.INTER_AREA)
@@ -663,7 +706,8 @@ class VisionEngine(threading.Thread):
                 self.state.latest_blobs = blobs
                 self.state.last_tracking_ts = now
                 self.state.tracked_scene = scene_id
-                self.state.aligned = not modeled or self.model.aligned
+                self.state.aligned = not reduced or self.model.aligned
+                self.state.proven = number if reduced and self.model.proven else None
                 if jpeg_bytes is not None:
                     self.state.debug_jpeg = jpeg_bytes
                     self.state.preview_ts = now

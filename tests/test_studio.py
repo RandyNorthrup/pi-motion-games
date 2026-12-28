@@ -11,6 +11,7 @@ from motion_games import app, calibration, config
 from motion_games.program import Program, is_open
 from motion_games.scenes import SCENES
 from motion_games.studio import SETTINGS, Studio
+from motion_games.vision import recognize
 
 
 # -- settings ----------------------------------------------------------------------------
@@ -232,7 +233,7 @@ def test_a_calibration_measures_place_and_colors(studio, wall):
 
 
 def two_cameras(studio):
-    studio.detected_cameras = [{"id": number, "dev": number, "port": f"USB {number}", "label": number} for number in ("1", "2")]
+    studio.detected_cameras = [{"id": number, "place": number, "dev": number, "port": f"USB {number}", "label": number} for number in ("1", "2")]
     studio.assign_cameras(screen="1", player="2")
 
 
@@ -299,9 +300,11 @@ def test_time_steps_are_even_and_add_up():
 
 # -- several cameras ---------------------------------------------------------------------
 def plug(monkeypatch, *names):
-    """These cameras are plugged in from now on."""
+    """These cameras are plugged in from now on, each with a serial number of its own ("name@socket"), or known by its socket only."""
     from motion_games import studio as module
-    monkeypatch.setattr(module, "discover_cameras", lambda: [{"id": name, "dev": f"/dev/{name}", "port": "", "label": name.title()} for name in names])
+    cameras = [(name.split("@")[0], name.split("@")[-1]) for name in names]
+    monkeypatch.setattr(module, "discover_cameras", lambda: [
+        {"id": name, "place": place, "dev": f"/dev/{name}", "port": "", "label": name.title()} for name, place in cameras])
 
 
 def jobs(studio):
@@ -343,7 +346,67 @@ def test_a_calibration_belongs_to_its_camera(studio, monkeypatch):
     # The same camera in another socket has a new address, but it still sees the same.
     plug(monkeypatch, "wide-elsewhere")
     studio.look_for_cameras()
-    assert studio.screen_cam_id == "wide-elsewhere" and studio.homography is not None
+    assert studio.screen_cam_id == "wide-elsewhere" and studio.homography is not None and not studio.trusted
+
+
+def test_a_camera_in_another_socket_keeps_its_calibration_once_that_has_proved_to_fit(studio, monkeypatch):
+    plug(monkeypatch, "wide@1", "small@2")
+    studio.look_for_cameras()
+    studio.assign_cameras(screen="wide")
+    assert calibration.apply_corners(studio, CORNERS.tolist()) and studio.trusted and Studio(SCENES).trusted
+    plug(monkeypatch, "small@1", "wide@3")      # they have changed places
+    studio.look_for_cameras()
+    assert jobs(studio) == ("wide", "small") == jobs(Studio(SCENES)), "they are recognized by what they are"
+    assert studio.homography is not None and not studio.trusted
+    studio.keep_proof()
+    assert not Studio(SCENES).trusted, "nothing is proven yet"
+    studio.proven = studio.calib_number - 1
+    assert not studio.trusted, "this was the proof of an earlier calibration"
+    studio.proven = studio.calib_number
+    studio.keep_proof()
+    again = Studio(SCENES)
+    assert studio.trusted and again.trusted and jobs(again) == ("wide", "small") and np.allclose(again.homography, studio.homography)
+
+
+def test_settings_that_know_only_sockets_keep_their_calibration_and_prove_it_once(studio, monkeypatch):
+    """Version 3.3.1 wrote these."""
+    plug(monkeypatch, "socket-1")
+    studio.look_for_cameras()
+    assert calibration.apply_corners(studio, CORNERS.tolist())
+    old = config.load()["calibrations"]["wall"]
+    old.pop("place")
+    for now in ("wide@socket-1", "wide@socket-2"):      # in its place, and in another one
+        config.update(calibrations={"wall": dict(old)}, screen_cam_id="socket-1", player_cam_id="socket-1", screen_cam_place=None, player_cam_place=None)
+        plug(monkeypatch, now)
+        studio = Studio(SCENES)
+        assert studio.homography is not None and not studio.trusted and studio.screen_cam_id == "wide"
+        studio.proven = studio.calib_number
+        studio.keep_proof()
+        assert Studio(SCENES).trusted
+
+
+def test_twins_without_a_serial_number_are_known_by_their_sockets(studio, monkeypatch):
+    plug(monkeypatch, "socket-1", "socket-2")
+    studio.look_for_cameras()
+    studio.assign_cameras(screen="socket-2")
+    assert calibration.apply_corners(studio, CORNERS.tolist())
+    again = Studio(SCENES)
+    assert again.screen_cam_id == "socket-2" and again.trusted
+    plug(monkeypatch, "socket-1", "socket-3")
+    again = Studio(SCENES)
+    assert again.screen_cam_id == "socket-3" and again.homography is not None and not again.trusted, "it may be the one, but nobody knows"
+
+
+def test_a_camera_is_recognized_by_its_number_then_by_its_socket():
+    def camera(name, place):
+        return {"id": name or place, "place": place}
+
+    here = [camera("usb:1", "A"), camera("", "B")]
+    assert recognize("usb:1", "C", here) is here[0] and recognize("B", "B", here) is here[1]
+    assert recognize("A", "", here) is here[0], "saved by an older version"
+    assert recognize("usb:7", "A", here) is None, "another one is in its socket"
+    assert recognize("usb:7", "B", here) is here[1], "its twin came, and since then both go by their sockets"
+    assert recognize("", "", here) is None and recognize("usb:1", "A", []) is None
 
 
 def test_calibration_finds_the_camera_that_sees_the_picture(studio, monkeypatch):

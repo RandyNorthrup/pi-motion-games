@@ -47,6 +47,7 @@ GONE = 0.6              # and pictures of the players older than this are no mir
 UNSEEN = 3              # seconds without anybody in the mirror until it says how to get in
 CAMERA_LOST = 2.5
 CAMERA_START = 8        # seconds a camera may take after the start
+PROOF = 20              # seconds that a calibration has to prove itself in a new place. Usually it takes two
 MENU = "menu"
 MENU_REST = 30          # seconds without anybody until the program goes on from the menu
 RESULT = 5              # seconds to look at a result before the next one takes over
@@ -110,6 +111,7 @@ class Telemetry(threading.Thread):
             except (OSError, ValueError):
                 pass  # not a Raspberry Pi
             self.studio.look_for_cameras()
+            self.studio.keep_proof()
             self.studio.save()
             time.sleep(4.0)
 
@@ -125,6 +127,7 @@ class Show:
         self.scene, self.curtain, self.quiet_until = None, 1.0, 0.0
         self._started = self._field_ts = self._put_at = self._mirrored_at = time.monotonic()
         self._handled = False  # whether somebody who plays by hand is in the field
+        self._judging = None, 0.0   # which calibration, and since when the camera may judge it
         self._wants_out = False
 
     # -- scenes -------------------------------------------------------------------
@@ -188,6 +191,8 @@ class Show:
             studio.open_scene(name)
         elif scene.id == MENU and scene.card:
             scene.card, studio.show_qr_overlay = False, True
+        elif scene.id == MENU and scene.wants_calibration:
+            scene.wants_calibration, studio.calib_request = False, "all"
         elif self._wants_out:
             self._go_back()
         elif self._has_way_out():
@@ -257,7 +262,13 @@ class Show:
             return ""
         if studio.homography is None:
             return "The camera is not calibrated yet. Start the calibration in the controls."
-        return "" if studio.aligned else "The camera has moved, or the light has changed a lot. Calibrate again."
+        if studio.trusted:
+            return "" if studio.aligned else "The camera has moved, or the light has changed a lot. Calibrate again."
+        return "The camera has a new place. " + ("One moment, it is looking for the picture." if self._waits(now) else "Calibrate again.")
+
+    def _waits(self, now):
+        """Whether a calibration may still prove that it fits the camera in its new place."""
+        return not self.studio.trusted and self.studio.aligned and now - self._judging[1] <= PROOF
 
     def _by_hand(self, now):
         """Whether nobody needs a camera, because there are other ways to play. The test picture for the camera wants to know everything."""
@@ -295,9 +306,13 @@ class Show:
         studio, room = self.studio, self.room
         contacts, present = self._hands(dt, now)
         with studio.lock:
+            if self._judging[0] != studio.calib_number or not studio.latest_cam_ts:
+                self._judging = studio.calib_number, now    # the time counts from the first picture of the camera
             trouble = self._trouble(now)
+            room.offer = studio.touch_menu and studio.homography is not None and bool(trouble) and not self._waits(now) and now - studio.latest_cam_ts <= CAMERA_LOST
             by_hand = bool(trouble) and self._by_hand(now)  # what a camera sees that is not calibrated would only disturb
-            fresh = now - studio.last_tracking_ts < STALE and studio.tracked_scene == studio.scene_id and now > self.quiet_until and not by_hand
+            fresh = (now - studio.last_tracking_ts < STALE and studio.tracked_scene == studio.scene_id and now > self.quiet_until
+                     and not by_hand and (studio.trusted or studio.homography is None or studio.view_mode == "mirror"))
             mirror = studio.view_mode == "mirror"
             room.blobs = [*studio.latest_blobs, *contacts] if fresh else contacts
             found = studio.latest_field if fresh else None

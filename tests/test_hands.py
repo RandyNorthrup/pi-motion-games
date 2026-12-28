@@ -984,3 +984,84 @@ def test_the_picture_of_a_marker_is_painted_once(gfx):
     assert len(kept) == 4 and all(team.face._kept[key] is value for key, value in kept.items())
     assert gfx.ren.draw_calls - calls <= 2, "all of them are in one image"
     gfx.ren.present()
+
+
+# -- a camera with a new place ------------------------------------------------------------------------------------
+@pytest.fixture()
+def moved(stage, person):
+    """The menu, and a camera in another socket that sees somebody on the arrow at the left."""
+    stage.studio.calibrated(np.eye(3, dtype=np.float32), None, "Calibrated", None, False)
+    stage.camera = person(56, 318, 90)
+    stage.studio.latest_cam_ts = stage.now
+    stage.run(0.1)
+    return stage
+
+
+def picture_of(stage, spot):
+    seen = stage.gfx.ren.screenshot().astype(int)
+    return seen[round(spot.y - 30):round(spot.y + 30), round(spot.x - 90):round(spot.x - 70)].mean((0, 1))
+
+
+def test_a_calibration_in_a_new_place_touches_nothing_until_it_has_proved_to_fit(moved):
+    menu = moved.scene
+    moved.run(9)
+    assert menu.arrows[0].fill == 0 and moved.room.field.coverage == 0 and not moved.room.offer
+    assert moved.room.problem == "The camera has a new place. One moment, it is looking for the picture."
+    moved.camera = np.zeros_like(moved.camera)
+    moved.studio.proven = moved.studio.calib_number
+    moved.run(0.5)
+    assert not moved.room.problem and not moved.room.blind and not moved.room.offer, "the note ends by itself"
+
+
+def test_it_counts_as_soon_as_it_has_proved_to_fit(moved):
+    moved.run(1)
+    assert moved.scene.arrows[0].fill == 0
+    moved.studio.proven = moved.studio.calib_number
+    moved.run(0.4)
+    assert moved.room.field.coverage > 0
+
+
+@pytest.mark.parametrize("why", ["it sees that the picture is elsewhere", "it sees nothing that tells"])
+def test_a_calibration_that_does_not_fit_can_be_repaired_with_one_press(moved, why):
+    menu, studio = moved.scene, moved.studio
+    studio.aligned = why == "it sees nothing that tells"
+    moved.run(21 if studio.aligned else 9)
+    assert moved.room.problem == "The camera has a new place. Calibrate again." and moved.room.offer and studio.calib_request == ""
+    orange = picture_of(moved, menu.repair)
+    moved.tap(menu.repair.x, menu.repair.y)
+    assert studio.calib_request == "all"
+    studio.calib_request = ""
+    studio.calibrated(np.eye(3, dtype=np.float32), None, "Calibrated")      # as the calibration does at its end
+    studio.aligned, moved.camera = True, np.zeros_like(moved.camera)
+    moved.run(1)
+    assert not moved.room.offer and not moved.room.problem
+    assert np.abs(picture_of(moved, menu.repair) - orange).max() > 40, "the button has gone"
+    moved.tap(menu.repair.x, menu.repair.y)
+    assert studio.calib_request == "", "where nothing is offered, nothing happens"
+
+
+def test_a_controller_and_fingers_play_on_while_the_camera_is_wrong(moved):
+    moved.studio.aligned = False
+    moved.run(9)
+    menu = moved.scene
+    moved.plug(0)
+    moved.run(0.5)
+    assert not moved.room.problem and moved.room.offer, "nobody complains to those who need no camera, but the offer stays"
+    moved.put(0, menu.repair.x, menu.repair.y)
+    moved.push(0)
+    moved.run(2 * STEP)
+    assert moved.studio.calib_request == "all"
+    moved.studio.calib_request = ""
+    page = menu.page
+    moved.tap(menu.arrows[1].x, menu.arrows[1].y)
+    assert menu.page == page + 1 and menu.arrows[0].fill == 0, "the finger turns the page, and the wrong camera does not"
+
+
+def test_a_camera_that_was_pushed_offers_the_same(stage):
+    stage.studio.calibrated(np.eye(3, dtype=np.float32), None, "Calibrated")
+    stage.camera, stage.studio.aligned = np.zeros((90, 160), np.uint8), False
+    stage.run(9)
+    assert stage.room.problem == "The camera has moved, or the light has changed a lot. Calibrate again." and stage.room.offer
+    stage.studio.apply({"touch_menu": False})
+    stage.run(0.1)
+    assert not stage.room.offer
