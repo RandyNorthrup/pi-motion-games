@@ -1,7 +1,7 @@
 """Cuts the people out of the camera picture, for the view in which the players see themselves in the game.
 
-The work is done by cutout.c. The C compiler of this computer builds it once, and Raspberry Pi OS brings one. The
-result stays in the cache folder of the user under a name that depends on the source, so an update builds it again.
+The work is done by cutout.c. The folder lib has it ready to run for the Raspberry Pi and for PCs. On any other computer, or
+after a change to cutout.c, a C compiler builds it once. That result stays in the cache folder of the user.
 """
 
 import contextlib
@@ -22,7 +22,10 @@ log = logging.getLogger(__name__)
 
 SOURCE = Path(__file__).with_name("cutout.c")
 WEIGHTS = Path(__file__).with_name("assets") / "person.bin"
+LIBRARIES = Path(__file__).with_name("lib")
 CACHE = Path.home() / ".cache" / "motion_games"
+SUFFIX = ".dll" if sys.platform == "win32" else ".so"
+FLAGS = ["-O3", "-funsafe-math-optimizations", "-fno-math-errno", "-ffinite-math-only", "-shared"]
 WIDE, HIGH = 640, 360              # the camera picture on the display
 SMALL_W, SMALL_H = 128, 72         # the size of the mask
 SOMEBODY = 24                      # points of the small picture that make a person
@@ -35,27 +38,50 @@ class CutoutError(RuntimeError):
     """People cannot be cut out on this computer."""
 
 
+def stamp():
+    """Which cutout.c this is. Each library carries the stamp of the one it was built from."""
+    return hashlib.sha256(SOURCE.read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:16]
+
+
+def shipped():
+    """The library for this computer that comes with the program, or None. ``scripts/build_cutout.py`` makes them."""
+    wide = C.sizeof(C.c_void_p) == 8
+    machine = platform.machine().lower()
+    if machine.startswith(("arm", "aarch64")):  # an operating system with 32 bits may run on a kernel with 64
+        kind = "aarch64" if wide else "armv7"
+        if not wide:
+            with contextlib.suppress(OSError):
+                facts = Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace").split()
+                if "neon" not in facts and "asimd" not in facts:
+                    return None  # the first Raspberry Pi and the Zero
+    elif machine in ("x86_64", "amd64") and wide:
+        kind = "x86_64"
+    else:
+        return None
+    library = LIBRARIES / f"cutout-{'windows' if sys.platform == 'win32' else sys.platform}-{kind}{SUFFIX}"
+    if library.is_file() and stamp().encode() in library.read_bytes():
+        return library
+    return None
+
+
 def _compiler():
     found = next(filter(None, map(shutil.which, ("cc", "gcc", "clang"))), None)
     usual = Path(os.environ.get("PROGRAMFILES", "C:/Program Files")) / "LLVM/bin/clang.exe"
     if not found and usual.is_file():
         found = str(usual)
     if not found:
-        raise CutoutError("this needs a C compiler: sudo apt install gcc")
+        raise CutoutError("there is no engine for this computer. With a C compiler it builds one: sudo apt install gcc")
     return found
 
 
 def build():
-    """The path of the library for this computer. Builds it first if it is not there."""
-    version = hashlib.sha256(SOURCE.read_bytes() + platform.machine().encode()).hexdigest()[:16]
-    library = CACHE / f"cutout-{version}{'.dll' if sys.platform == 'win32' else '.so'}"
+    """Build the library for this computer, unless that has been done before. Returns its path."""
+    library = CACHE / f"cutout-{stamp()}-{platform.machine().lower()}-{8 * C.sizeof(C.c_void_p)}{SUFFIX}"
     if library.is_file():
         return library
     CACHE.mkdir(parents=True, exist_ok=True)
     fresh = library.with_name(f"{os.getpid()}-{library.name}")
-    command = [_compiler(), "-O3", "-funsafe-math-optimizations", "-fno-math-errno", "-ffinite-math-only", "-shared", str(SOURCE), "-o", str(fresh)]
-    if sys.platform != "win32":
-        command += ["-fPIC", "-fvisibility=hidden", "-lm"]
+    command = [_compiler(), *FLAGS, str(SOURCE), "-o", str(fresh), *([] if sys.platform == "win32" else ["-fPIC", "-fvisibility=hidden", "-lm"])]
     log.info("building %s", SOURCE.name)
     # First for exactly this processor, then for any of its kind.
     for special in (["-mcpu=native"] if platform.machine().startswith(("arm", "aarch64")) else ["-march=native"]), []:
@@ -65,13 +91,27 @@ def build():
                 fresh.replace(library)
             except OSError:  # a virus scanner looks at it, or another program was quicker
                 return library if library.is_file() else fresh
-            for old in CACHE.glob(f"cutout-*{library.suffix}"):
+            for old in CACHE.glob(f"cutout-*{SUFFIX}"):
                 if old != library:
                     with contextlib.suppress(OSError):  # another program may still use it
                         old.unlink()
             return library
     fresh.unlink(missing_ok=True)
     raise CutoutError(f"cannot build {SOURCE.name}: {done.stderr.strip()[-500:]}")
+
+
+def _load():
+    """The engine: the one that comes with the program, otherwise one that is built here."""
+    ready = shipped()
+    if ready is not None:
+        try:
+            return C.CDLL(str(ready))
+        except OSError as error:  # for example a system with another C library
+            log.info("%s does not run here: %s", ready.name, error)
+    try:
+        return C.CDLL(str(build()))
+    except (OSError, subprocess.SubprocessError) as error:
+        raise CutoutError(f"cannot load the engine: {error}") from error
 
 
 # -- camera pictures ------------------------------------------------------------------------------------------
@@ -153,10 +193,7 @@ class Cutout:
     """Finds the people in the pictures of one camera, one after the other."""
 
     def __init__(self):
-        try:
-            self.library = library = C.CDLL(str(build()))
-        except (OSError, subprocess.SubprocessError) as error:
-            raise CutoutError(f"cannot load the engine: {error}") from error
+        self.library = library = _load()
         library.cut_new.restype, library.cut_new.argtypes = C.c_void_p, [C.c_void_p, C.c_int]
         library.cut_free.restype = library.cut_forget.restype = None
         library.cut_free.argtypes = library.cut_forget.argtypes = [C.c_void_p]

@@ -90,7 +90,7 @@ Without it, the Raspberry Pi starts straight into the games:
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends git \
   python3-opencv python3-pygame python3-numpy python3-pil python3-qrcode \
-  v4l-utils alsa-utils hostapd dnsmasq iptables rfkill
+  libturbojpeg0 v4l-utils alsa-utils hostapd dnsmasq iptables rfkill
 git clone https://github.com/RandyNorthrup/pi-motion-games.git
 sudo pi-motion-games/scripts/setup_pi_ap.sh
 ```

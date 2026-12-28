@@ -13,6 +13,10 @@ const VIEW_HELP = {
   floor: "The camera looks down at the picture on the floor.",
   mirror: "The camera stands at the screen and looks at the players, who see themselves in the picture.",
 };
+const BEHIND_HELP = {
+  game: "Only the players are visible, in the middle of the game. Nobody sees the room.",
+  room: "The whole camera picture lies over the game, so the room is visible too.",
+};
 const SURFACES = { above: "Floor", front: "Wall", any: "Floor or wall" };
 const PHONES_HELP = {
   turns: "Whoever starts a game has the remote. Others get in line, and nobody can disturb a running game. You can always step in.",
@@ -410,6 +414,9 @@ function showAdmin() {
   $("turn-minutes").hidden = status.phones !== "turns";
   $("calibration").hidden = status.view_mode === "mirror";
   all(".mirror-only").forEach((e) => { e.hidden = status.view_mode !== "mirror"; });
+  all(".room-only").forEach((e) => { e.hidden = status.view_mode !== "mirror" || status.behind !== "room"; });
+  text("behind-help", status.cutout_problem ? "The players cannot be cut out of their room here, so only the game is visible. Choose The room to see them."
+    : BEHIND_HELP[status.behind] || "");
   all(".floor-only").forEach((e) => { e.hidden = status.view_mode !== "floor"; });
   for (const id of ["calibration-state", "wizard-state"]) {
     text(id, status.calib_status || "");

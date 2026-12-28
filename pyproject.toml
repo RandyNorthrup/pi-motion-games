@@ -33,6 +33,7 @@ include = ["motion_games*"]
 motion_games = [
     "assets/*.json", "assets/*.png", "assets/audio/*.ogg", "assets/bg/*.jpg", "assets/cards/*.jpg", "assets/fonts/*",
     "assets/sheets/*.png", "assets/world/*", "web/index.html", "web/portal.*",
+    "assets/person.bin", "cutout.c", "lib/*",
 ]
 
 [tool.ruff]

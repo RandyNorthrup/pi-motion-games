@@ -1,8 +1,9 @@
 """The camera that looks at the players, while they are cut out of its pictures.
 
-Each step has the time of a whole camera picture, because they run side by side: one thread receives the pictures and
-unpacks them, a second one cuts out the people and sends them to the display at once, and whoever calls ``read`` looks
-for movement in the same picture, with the same people.
+The steps run side by side, because together they take longer than a camera picture lasts: one thread receives the
+pictures and unpacks them, a second one lets the network look at them, a third one cuts out the people and sends them to
+the display at once. Whoever calls ``read`` looks for movement in the same picture, with the same people. A step that
+is late takes the newest picture and leaves out the others.
 """
 
 from dataclasses import dataclass
@@ -39,10 +40,11 @@ class PlayerCamera:
         self.wanted = 0.0                 # when somebody has last asked for color pictures
         self.problem = ""                 # why nobody can be cut out
         self._open, self._news = True, threading.Condition()
-        self._fresh = self._view = None   # what waits for the second thread, and for ``read``
-        self._free = [Decoder() for _ in range(3)]  # one unpacks, one is about to be cut, one is being cut
+        self._fresh = self._found = self._view = None  # what waits for the network, for the cut, and for ``read``
+        self._free = [Decoder() for _ in range(5)]  # one unpacks, two wait, two are worked on
+        self._cutout = None
         self._threads = [threading.Thread(target=self._guard, args=(work,), daemon=True, name=name)
-                         for work, name in ((self._receive, "player camera"), (self._cut, "cutout"))]
+                         for work, name in ((self._receive, "player camera"), (self._find, "find people"), (self._cut, "cut out people"))]
         for thread in self._threads:
             thread.start()
 
@@ -88,14 +90,28 @@ class PlayerCamera:
             with self._news:
                 decoder = self._free.pop()
             planes = self._planes(frame, decoder)
-            with self._news:
-                if planes is None:        # damaged
+            if planes is None:            # damaged
+                with self._news:
                     self._free.append(decoder)
-                    continue
-                if self._fresh is not None:
-                    self._free.append(self._fresh[2])
-                self._fresh = stamp, planes, decoder
-                self._news.notify_all()
+            else:
+                self._hand_over("_fresh", stamp, fit(planes), decoder)
+
+    def _hand_over(self, place, *work):
+        """Leave work for the next step. Its last item is the decoder that holds the picture."""
+        with self._news:
+            late = getattr(self, place)
+            if late is not None:
+                self._free.append(late[-1])
+            setattr(self, place, work)
+            self._news.notify_all()
+
+    def _take(self, place):
+        """Wait for work from the step before. None if the camera is closed."""
+        with self._news:
+            self._news.wait_for(lambda: getattr(self, place) is not None or not self._open)
+            work = getattr(self, place) if self._open else None
+            setattr(self, place, None)
+        return work
 
     @staticmethod
     def _planes(frame, decoder):
@@ -106,22 +122,22 @@ class PlayerCamera:
             return [np.ascontiguousarray(plane) for plane in (frame[:, :, 0], frame[:, ::2, 1], frame[:, 1::2, 1])]
         return split(frame)
 
-    def _cut(self):
+    def _find(self):
         try:
-            engine = self.engine()
+            self._cutout = self.engine()
         except CutoutError as error:
-            engine, self.problem = None, str(error)
+            self.problem = str(error)
             log.warning("nobody can be cut out: %s", error)
-        while True:
-            with self._news:
-                self._news.wait_for(lambda: self._fresh is not None or not self._open)
-                if not self._open:
-                    return
-                (stamp, planes, decoder), self._fresh = self._fresh, None
-            people = None
-            planes = fit(planes)
+        while (work := self._take("_fresh")) is not None:
+            stamp, planes, decoder = work
+            self._hand_over("_found", stamp, planes, self._cutout.find(planes) if self._cutout else None, decoder)
+
+    def _cut(self):
+        while (work := self._take("_found")) is not None:
+            stamp, planes, found, decoder = work
+            engine, people = self._cutout, None
             if engine is not None:
-                place = engine.look(planes, self.paper())
+                place = engine.look(planes, self.paper(), found)
                 self.show(place=place, stamp=stamp, flip=self.flip, bright=engine.bright, calm=engine.calm)
                 people = engine.people.copy()
             view = self._small(stamp, planes, people)

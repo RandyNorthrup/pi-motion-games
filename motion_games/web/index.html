@@ -134,6 +134,13 @@
         <button data-value="wall">Wall or screen</button><button data-value="floor">Floor</button><button data-value="mirror">Mirror</button>
       </div>
       <p id="view-help"></p>
+      <div class="stack mirror-only">
+        <h3>Behind the players</h3>
+        <div class="choice" data-setting="behind">
+          <button data-value="game">The game</button><button data-value="room">The room</button>
+        </div>
+        <p id="behind-help"></p>
+      </div>
     </div>
     <div class="card stack" id="calibration">
       <h2>Calibration</h2>
@@ -159,7 +166,7 @@
         <p><b>Calibrate now</b> tries all cameras and takes the one that sees the picture.</p>
       </div>
       <label class="switch mirror-only">Mirror image <input type="checkbox" data-setting="flip_h"></label>
-      <label class="slide mirror-only">Strength of the mirror image <output></output><input type="range" min="12" max="100" data-setting="mirror_alpha" data-unit="%"></label>
+      <label class="slide room-only">Strength of the mirror image <output></output><input type="range" min="12" max="100" data-setting="mirror_alpha" data-unit="%"></label>
     </div>
     <div class="card stack">
       <h2>Tracking</h2>

@@ -59,18 +59,24 @@ void main() {
 }
 """
 
-# A thin line of light around the people. Without it dark clothes get lost in a dark scene.
+# A thin line around the people in the color of the scene, lighter than it. Without the line dark clothes get lost in a dark
+# scene. Bright clothes in a bright scene get a darker one.
 _LINE_FS = """
 precision mediump float; varying vec2 uv; uniform sampler2D t0; uniform sampler2D t1;
 void main() {
   vec4 here = texture2D(t0, uv);
   vec2 step = vec2(1.6 / 640.0, 1.6 / 360.0);
-  float near = max(max(texture2D(t0, uv + vec2(step.x, step.y)).a, texture2D(t0, uv + vec2(-step.x, step.y)).a),
-                   max(texture2D(t0, uv + vec2(step.x, -step.y)).a, texture2D(t0, uv - step).a));
+  vec4 a = texture2D(t0, uv + step), b = texture2D(t0, uv - step);
+  vec4 c = texture2D(t0, uv + vec2(step.x, -step.y)), d = texture2D(t0, uv + vec2(-step.x, step.y));
+  float near = max(max(a.a, b.a), max(c.a, d.a));
+  vec4 all = a + b + c + d;
+  vec3 gray = vec3(0.3, 0.59, 0.11);
   vec3 scene = texture2D(t1, uv).rgb;
-  float line = smoothstep(0.45, 0.95, near) * (1.0 - smoothstep(0.45, 1.0, here.a)) * 0.75;
-  vec3 light = mix(vec3(1.0), scene / (max(scene.r, max(scene.g, scene.b)) + 0.04), 0.35);
-  gl_FragColor = vec4(mix(here.rgb, light, line), mix(here.a, 1.0, line));
+  float bright = dot(scene, gray), both = 0.5 * (bright + dot(all.rgb, gray) / (all.a + 0.01));
+  vec3 light = mix(scene / (max(scene.r, max(scene.g, scene.b)) + 0.04), vec3(1.0), 0.15);
+  float line = smoothstep(0.45, 0.95, near) * (1.0 - smoothstep(0.45, 1.0, here.a)) * 0.5;
+  vec3 color = mix(light, scene * 0.3, smoothstep(0.6, 0.66, both));
+  gl_FragColor = vec4(mix(here.rgb, color, line), mix(here.a, 1.0, line));
 }
 """
 
