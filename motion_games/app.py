@@ -6,6 +6,7 @@ from collections import deque
 import contextlib
 import gc
 import logging
+import math
 import os
 from pathlib import Path
 import signal
@@ -46,7 +47,8 @@ STALE = 0.18            # tracking results older than this do not count
 GONE = 0.6              # and pictures of the players older than this are no mirror any more
 UNSEEN = 3              # seconds without anybody in the mirror until it says how to get in
 CAMERA_LOST = 2.5
-CAMERA_START = 8        # seconds a camera may take after the start
+CAMERA_START = 8        # seconds after the start in which nothing is said about the camera
+CAMERA_WAKES = 20       # seconds until the first picture of a camera. On a Raspberry Pi 3 it takes up to 11
 PROOF = 20              # seconds that a calibration has to prove itself in a new place. Usually it takes two
 MENU = "menu"
 MENU_REST = 30          # seconds without anybody until the program goes on from the menu
@@ -128,6 +130,7 @@ class Show:
         self._started = self._field_ts = self._put_at = self._mirrored_at = time.monotonic()
         self._handled = False  # whether somebody who plays by hand is in the field
         self._judging = None, 0.0   # which calibration, and since when the camera may judge it
+        self._waking = None, self._started  # a camera, and since when its first picture is awaited
         self._wants_out = False
 
     # -- scenes -------------------------------------------------------------------
@@ -253,6 +256,16 @@ class Show:
                 studio.set_toast(f"{animal(called[0])} plays in {max(1, round(left))}", seconds=0.5)
 
     # -- people -------------------------------------------------------------------
+    def _wakes(self, now):
+        """Whether a camera is there that only needs a moment until its first picture. Hold the lock."""
+        studio = self.studio
+        camera, since = self._waking
+        if studio.active_cam_id != camera:
+            camera, since = self._waking = studio.active_cam_id, now
+        if studio.latest_cam_ts > since:
+            _, since = self._waking = camera, -math.inf
+        return bool(studio.detected_cameras) and now - since <= CAMERA_WAKES
+
     def _trouble(self, now):
         """Why no camera can see the people. Hold the lock."""
         studio = self.studio
@@ -326,8 +339,9 @@ class Show:
             room.code = studio.menu_code and studio.phones != "host" and not studio.show_qr_overlay  # the card says more, in the same place
             room.invited, room.untouched = studio.turns.invited, now - studio.touched
             room.blind = bool(trouble)
-            # The camera needs a moment after the start.
-            room.problem = studio.problem = trouble if not by_hand and now - self._started > CAMERA_START else ""
+            # The camera needs a moment after the start, and when another one takes its place.
+            quiet = by_hand or self._wakes(now) or now - self._started <= CAMERA_START
+            room.problem = studio.problem = "" if quiet else trouble
         # The field follows the camera, not the display.
         room.news = stamp != self._field_ts or found is None
         self._field_ts = stamp
