@@ -150,6 +150,7 @@ class Studio:
         self.calib_number, self.proven = 0, None
         self._assign()
         self.active_cam_id = self.screen_cam_id
+        self.cam_opened = 0.0  # when the camera process has begun to open the camera that is wanted now
         self._load_calibration()
         self.calibrating, self.calib_request = False, ""  # asks for "all", or only for the "light"
         self.reset_scene_req = self.clear_canvas_req = False

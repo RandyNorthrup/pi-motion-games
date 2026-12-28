@@ -130,7 +130,7 @@ class Show:
         self._started = self._field_ts = self._put_at = self._mirrored_at = time.monotonic()
         self._handled = False  # whether somebody who plays by hand is in the field
         self._judging = None, 0.0   # which calibration, and since when the camera may judge it
-        self._waking = None, self._started  # a camera, and since when its first picture is awaited
+        self._waking = 0.0, self._started  # which opening of a camera, and since when its first picture is awaited
         self._wants_out = False
 
     # -- scenes -------------------------------------------------------------------
@@ -259,11 +259,11 @@ class Show:
     def _wakes(self, now):
         """Whether a camera is there that only needs a moment until its first picture. Hold the lock."""
         studio = self.studio
-        camera, since = self._waking
-        if studio.active_cam_id != camera:
-            camera, since = self._waking = studio.active_cam_id, now
+        opened, since = self._waking
+        if studio.cam_opened != opened:
+            opened, since = self._waking = studio.cam_opened, now
         if studio.latest_cam_ts > since:
-            _, since = self._waking = camera, -math.inf
+            _, since = self._waking = opened, -math.inf
         return bool(studio.detected_cameras) and now - since <= CAMERA_WAKES
 
     def _trouble(self, now):

@@ -458,6 +458,9 @@ class VisionEngine(threading.Thread):
                     if self.cap is not None:
                         self.cap.release()
                         self.cap = None
+                    if (want_cam, cutting) != (self.active_cam_id, self.cutting):
+                        with self.state.lock:
+                            self.state.cam_opened = time.monotonic()  # said at once, because its first picture may take many seconds
                     self._clear_input()
                     self.cap = self._open(want_cam, exposure, cutting, flip_h)
                     self.tracking_context = None

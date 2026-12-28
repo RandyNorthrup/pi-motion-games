@@ -47,7 +47,7 @@ class _WorkerState(SimpleNamespace):
         self.latest_cam_ts = self.preview_ts = self.last_tracking_ts = self.last_preview_request = 0.0
         self.latest_blobs, self.debug_jpeg, self.tracked_scene = [], b"", None
         self.cam_fps, self.active_cam_id, self.aligned, self.proven = 0.0, None, True, None
-        self.cutout_problem, self._paper = "", 0
+        self.cam_opened, self.cutout_problem, self._paper = 0.0, "", 0
         self._shared, self._pipe, self._seen, self._slot = shared, pipe, 0, 0
         self._pipe_lock = threading.Lock()
         self._field, self._field_of, self._field_ts = Field(), None, 0.0
@@ -62,7 +62,7 @@ class _WorkerState(SimpleNamespace):
     def news(self):
         """Changes whenever there is something to publish. Only a calibration wants the bare camera picture."""
         camera = self.latest_cam_ts if self.calibrating or not self.latest_cam_ts else None
-        return self.last_tracking_ts, self.preview_ts, camera
+        return self.last_tracking_ts, self.preview_ts, camera, self.cam_opened
 
     def publish(self):
         """Hand the newest results to the studio process."""
@@ -82,7 +82,7 @@ class _WorkerState(SimpleNamespace):
         self.send("frame", {
             "slot": self._slot, "present": present, "active_cam_id": self.active_cam_id, "cam_fps": self.cam_fps,
             "latest_cam_ts": self.latest_cam_ts, "last_tracking_ts": self.last_tracking_ts, "tracked_scene": self.tracked_scene,
-            "aligned": self.aligned, "proven": self.proven, "cutout_problem": self.cutout_problem,
+            "aligned": self.aligned, "proven": self.proven, "cutout_problem": self.cutout_problem, "cam_opened": self.cam_opened,
             "preview_ts": self.preview_ts, "debug_jpeg": self.debug_jpeg,
             "blobs": [(b.x, b.y, b.r, b.area, b.vx, b.vy, b.speed) for b in self.latest_blobs],
         })
@@ -215,7 +215,7 @@ class VisionProcess(threading.Thread):
             s.latest_cam_bgr = frame["camera"].copy() if present["camera"] else None
             s.latest_blobs = [MotionBlob(*b) for b in value["blobs"]]
             for key in ("active_cam_id", "cam_fps", "latest_cam_ts", "last_tracking_ts", "tracked_scene", "aligned", "proven", "preview_ts",
-                        "debug_jpeg", "cutout_problem"):
+                        "debug_jpeg", "cutout_problem", "cam_opened"):
                 setattr(s, key, value[key])
 
     def run(self):

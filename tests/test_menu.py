@@ -321,13 +321,14 @@ def test_a_camera_that_only_wakes_up_is_no_fault(show, studio):
             studio.latest_cam_ts = start + picture if picture else 0.0
         show._look(STEP, start + after)
         return "Check its cable" in studio.problem
+
     # On a Raspberry Pi 3 the first picture came up to eleven seconds after the start.
     assert not said(0) and not said(11) and not said(19.9)
     assert said(20.1), "now it is really missing"
     assert not said(21, 21)
     assert not said(23, 21) and said(24, 21) and said(24, 0), "it was there, and somebody has pulled the plug"
     assert not said(30, 30)
-    studio.active_cam_id = "room"           # the mirror view uses the other one, and that has to wake up as well
+    studio.cam_opened = start + 30.5        # the mirror view uses the other one, and that has to wake up as well
     assert not said(31, 0) and not said(41) and said(52)
     assert not said(53, 53)
     studio.detected_cameras, studio.active_cam_id = [], None

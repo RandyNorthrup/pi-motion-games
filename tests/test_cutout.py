@@ -633,6 +633,69 @@ def test_whoever_does_not_see_themselves_learns_how(gfx, studio):
     assert not mirror.run(10)
 
 
+def test_a_camera_that_wakes_up_for_the_mirror_is_not_reported_as_missing(gfx, studio, monkeypatch):
+    """With everything that the camera process does: it opens another camera, or the same one in another way, and that takes a while."""
+    film, slow, plugged = Film(), [0], [True]
+
+    def open_capture(_cam_id, _exposure=None, size=(320, 240), raw=False):
+        time.sleep(slow[0])
+        source = Camera(lambda t: film.picture()[0], raw)
+        source.open = plugged[0]
+        opened.append(source)
+        return source
+
+    opened = []
+    monkeypatch.setattr(vision, "_open_v4l_capture", open_capture)
+    studio.detected_cameras = [{"id": name, "label": name, "port": "", "place": name, "path": "none"} for name in ("wall", "room")]
+    studio.apply({"view_mode": "wall", "autoplay": False})
+    studio.screen_cam_id, studio.player_cam_id = "wall", "wall"
+    show, bridge = Show(studio, gfx, Quiet()), VisionProcess(studio)
+    show.open("koi_pond")
+    show._started -= 60                      # what is allowed after the start of the program is over
+    worker = _WorkerState(bridge._shared, Pipe(bridge))
+
+    def missing(seconds, until=lambda: False):
+        """Whether the display says that no picture comes: {True}, {False}, or both one after the other."""
+        for name in SETTINGS:
+            setattr(worker, name, getattr(studio, name, None))
+        said, end = set(), time.monotonic() + seconds
+        while time.monotonic() < end and not until():
+            with worker.lock:
+                if missing.last != worker.news():
+                    missing.last = worker.news()
+                    worker.publish()
+            show._look(1 / 60, time.monotonic())
+            said.add("Check its cable" in studio.problem)
+            time.sleep(0.005)
+        return said
+
+    def there():
+        return time.monotonic() - studio.latest_cam_ts < 0.5
+
+    missing.last = None
+    engine = vision.VisionEngine(worker)
+    engine.start()
+    try:
+        assert missing(10, there) == {False} and there()
+        for change in ({"view_mode": "mirror"}, {"behind": "room"}, {"behind": "game"}, {"view_mode": "wall"}):
+            slow[0], before = 1.0, len(opened)
+            studio.apply(change)
+            assert missing(0.8) == {False} and not there(), change
+            assert missing(10, there) == {False} and there() and len(opened) == before + 1, change
+        slow[0] = 0
+        plugged[0] = opened[-1].open = False
+        missing(1)
+        assert missing(1.5) == {True}, "somebody has pulled the plug"
+        slow[0], plugged[0], studio.player_cam_id = 3, True, "room"
+        studio.apply({"view_mode": "mirror"})
+        missing(1)
+        assert missing(1) == {False} and not there(), "the other one is still there and wakes up"
+    finally:
+        worker.running = False
+        engine.join(5)
+    assert not engine.is_alive()
+
+
 def test_an_operator_chooses_what_is_behind_the_players(studio):
     assert studio.behind == "game", "without any step"
     studio.apply({"behind": "room"})
