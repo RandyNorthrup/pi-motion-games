@@ -5,7 +5,7 @@ import math
 
 import numpy as np
 
-from .bodies import Aside, Bodies, Slide
+from .bodies import Aside, Bodies, Glass, Slide
 from .engine.field import Field
 from .gfx import BLUE, GOLD, GREEN, INK, PINK, RED, WHITE
 from .mirror import People
@@ -203,13 +203,13 @@ class Scene:
     gentle = False      # whether a touch comes down softly. Elsewhere it has the force of a stomp or a slap
     over_players = False  # whether the scene is in front of the players in the mirror, because nearly all of it is buttons
     banner = 200          # how wide the clock or the title at the upper edge is
-    presence = 1.0        # less where the players have to see through themselves
 
     def __init__(self, gfx, sound):
         self.gfx, self.ren, self.sound = gfx, gfx.ren, sound
         self.rng = np.random.default_rng()
         self.fx = Effects(gfx, 0.0 if self.camera == "above" else 1.0)
         self.top = Slide(W / 2)  # where the clock or a title is, so that it covers no face
+        self.glass = Glass()     # where the players see through themselves
         self.age = 0.0
         self.score = self.best = 0
         self.build()
@@ -222,6 +222,10 @@ class Scene:
 
     def draw(self, room):
         """Draw the frame below the shared effects. The players in the mirror stand in front of it."""
+
+    def needed(self, room):
+        """What everybody has to see right now although it cannot make room for the players: (x, y, width, height) of each."""
+        return ()
 
     def signs(self, room):
         """Draw what has to stay readable in front of the players: marks, names and cards."""
@@ -238,12 +242,15 @@ class Scene:
         self.age += dt
         self.top.lead(dt, room.bodies, 60, self.banner, 110, 400, W - 400)
         self.update(dt, room)
+        needed = self.needed(room) if room.bodies.here else ()
+        if needed or self.glass.on:
+            self.glass.lead(dt, needed)
         self.fx.update(dt)
 
     def render(self, room, *, hud=True):
         self.draw(room)
         if not self.over_players and isinstance(room.mirror, People):
-            self.gfx.mirror(room.mirror, self.presence)
+            self.gfx.mirror(room.mirror, glass=self.glass)
         self.signs(room)
         self.fx.draw()
         if hud:

@@ -415,12 +415,9 @@ class Bowling(Game):
         """Depth of a place among the pins, y meters behind the first pin."""
         return self.HEAD + y / 0.792 * (self.BACK - self.HEAD)
 
-    def update(self, dt, room):
-        super().update(dt, room)
-        # Whoever stands in front of the pins can be seen through, and nearly nothing of them is left while the ball rolls.
-        rolls = self.playing and (self.ball or self.rest > 0)
-        want = 0.3 if rolls else 0.62 if self.playing and room.bodies.cover(W / 2, 310, 240, 130) > 0.3 else 1.0
-        self.presence += (want - self.presence) * min(1, 9 * dt)
+    def needed(self, _room):
+        """The pins. The ball is in front of everybody."""
+        return ((W / 2, 298, 250, 132),) if self.playing else ()
 
     def ambient(self, dt, room):
         self.aim += (0.3 * math.sin(self.age) - self.aim) * min(1, 3 * dt)
@@ -550,11 +547,11 @@ class Bowling(Game):
             gfx.draw(gfx.shadow, x + 3, y + 1, size * 0.52, size * 0.15, alpha=0.5 * alpha, color=(40, 16, 0))
             base = size * 0.48
             self.sheet.draw(0, x + math.sin(angle) * base, y - math.cos(angle) * base - lift, size, angle=angle, alpha=alpha)
-        if self.ball and not drawn:
-            self._draw_ball()
 
     def signs(self, room):
-        """The ball in front of the feet, and where it will go."""
+        """The ball in front of everybody until it reaches the pins, and where it will go."""
+        if self.ball and self.ball[1] <= self.deck(self.pins[:, 1].min()):  # the rest of its way it is behind a pin, see ``draw``
+            self._draw_ball()
         gfx = self.gfx
         if self.ball is None and self.rest <= 0:
             x, y, scale = self.place(self.aim, 1.2)
@@ -634,10 +631,13 @@ class Pinball(Game):
         self.star_flash = np.zeros(len(self.STARS))
         self.balls, self.wait = [], 0.4
 
-    def update(self, dt, room):
-        super().update(dt, room)
-        # The table cannot make room for anybody, and it needs movement, not touch. So the players see through themselves.
-        self.presence = 0.55 if self.playing else 1.0
+    def needed(self, _room):
+        """What a ball may hit next. The table cannot make room for anybody, and the balls are in front of them."""
+        balls = [ball[:2] for ball in self.balls] if self.playing else []
+        # x, y, width, height, and from which distance on a ball may hit it
+        table = [(x, y, size * 1.9, size * 1.9, 280) for x, y, size, _ in self.BUMPERS] + [(x, y, 110, 110, 230) for x, y in self.STARS]
+        table += [(x + sign * 70, y, 230, 150, 360) for (x, y), sign in zip(self.PIVOTS, (1, -1), strict=True)]
+        return [thing[:4] for thing in table if any(math.dist(ball, thing[:2]) < thing[4] for ball in balls)]
 
     def start(self, room):
         self.balls, self.wait = [], 0.2

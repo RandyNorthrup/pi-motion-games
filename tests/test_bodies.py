@@ -4,13 +4,13 @@ import cv2
 import numpy as np
 import pytest
 
-from motion_games.bodies import DOWN, ACROSS, Aside, Bodies, Slide
+from motion_games.bodies import DOWN, ACROSS, Aside, Bodies, Glass, Slide
 from motion_games.cutout import HIGH, WIDE
 from motion_games.framing import Part
 from motion_games.mirror import People
 from motion_games.scenes import SCENES
 from motion_games.simulation import SimulatedVision, figure
-from motion_games.stage import Room
+from motion_games.stage import Game, Room
 
 DT = 1 / 60
 
@@ -159,6 +159,19 @@ def test_large_things_step_aside_but_not_for_a_hand():
     assert abs(step.x - 640) < 5 or abs(step.x - kept) > 200
 
 
+def test_people_see_through_themselves_softly():
+    glass, steps = Glass(), []
+    for frame in range(240):
+        before = glass.map.copy()
+        glass.lead(DT, [(640, 300, 200, 200)] if frame < 90 and frame % 4 else [])  # it comes and goes in every fourth picture
+        steps.append(np.abs(glass.map - before).max())
+        if frame == 89:
+            assert glass.on and glass.map[7, 16] > 0.8 and glass.map[7, 8] == 0 and glass.map[16, 16] == 0
+            assert np.abs(np.diff(glass.map, axis=1)).max() < 0.75, "it has no hard edge"
+    assert max(steps) < 0.13 and max(steps[30:90]) < 0.05, "and it does not flicker"
+    assert not glass.on and glass.map.max() == 0
+
+
 def test_the_clock_is_not_in_front_of_a_face(gfx):
     scene, room = SCENES["balloon_party"](gfx, Quiet()), Room(view_mode="mirror", bodies=somebody(640, wide=240, top=0))
     for _ in range(120):
@@ -234,6 +247,56 @@ def test_no_mole_comes_out_behind_somebody(gfx):
     x = np.array(scene.SPOTS)[:, 0]
     behind = np.abs(x - 490) < 80
     assert behind.sum() == 2 and came[behind].max() == 0 and came[~behind].min() == 1
+
+
+@pytest.mark.parametrize("name", TABLES)
+def test_people_are_solid_and_only_a_little_glassy_where_something_has_to_be_seen(gfx, name):
+    """People always count more than what is behind them, and their outline stays."""
+    picture, mask = np.full((HIGH, WIDE, 3), 200, np.uint8), np.zeros((HIGH, WIDE), np.uint8)
+    figure(np.zeros_like(picture), mask, 320, 355, 330)
+    picture[mask > 0] = (30, 30, 220)
+    scene = SCENES[name](gfx, Quiet())
+    scene.phase = "play"
+    if name == "pinball":
+        scene.balls = [[560.0, 260.0, 0.0, 0.0, 0.0]]
+    scene.draw = lambda room: gfx.rect(0, 0, 1280, 720, (0, 0, 255))
+    scene.signs = scene.play = scene.hud = lambda *_: None
+    people = SimulatedVision.cut_out(picture, mask, 5.0)
+    room = Room(view_mode="mirror", mirror=people)
+    room.bodies.see(people)
+    gfx.mirror(People(people.picture, None, 0.0))
+    for frame in range(90):
+        scene.advance(DT, room)
+        if frame > 86:
+            people.stamp += 1
+            gfx.ren.clear()
+            scene.render(room, hud=False)
+            shown = cv2.resize(gfx.ren.screenshot()[..., :3], (WIDE, HIGH), interpolation=cv2.INTER_AREA).astype(int)
+            gfx.ren.present()
+    inside = cv2.erode(mask, np.ones((9, 9))) > 0
+    red, blue = shown[..., 0][inside], shown[..., 2][inside]
+    assert 80 < blue.max() < 130 and red.min() > 0.58 * red.max(), "never less than 60 percent of them"
+    assert np.mean(blue < 50) > 0.45, "and about half of them is solid even if they stand exactly there"
+    lightest = cv2.dilate(shown.min(axis=2).astype(np.uint8), np.ones((3, 3)))
+    assert np.percentile(lightest[(mask > 0) & (cv2.erode(mask, np.ones((3, 3))) < 255)], 20) > 130, "and the outline is there"
+
+
+@pytest.mark.parametrize("name", [name for name, scene in SCENES.items() if issubclass(scene, Game)])
+def test_points_and_clock_can_be_read_on_a_white_sleeve(gfx, name):
+    scene = SCENES[name](gfx, Quiet())
+    scene.start(Room(view_mode="mirror"))
+    scene.phase = "play"
+    room = Room(view_mode="mirror", mirror=SimulatedVision.cut_out(np.full((HIGH, WIDE, 3), 250, np.uint8), np.full((HIGH, WIDE), 255, np.uint8), 5.0))
+    gfx.mirror(People(room.mirror.picture, None, 0.0))
+    gfx.ren.clear()
+    scene.render(room)
+    shown = gfx.ren.screenshot()[..., :3].astype(int)
+    gfx.ren.present()
+    assert shown[600:, 1100:].min() > 200, "the sleeve is everywhere"
+    middle = int(scene.top.x)
+    for place in (shown[24:64, middle - 30:middle + 70], shown[24:70, 100:130]):
+        plate, letters = np.percentile(place.min(axis=2), 10), np.percentile(place.max(axis=2), 97)
+        assert plate < 90 and letters > 200
 
 
 def test_people_stand_in_front_of_the_game_and_behind_its_signs(gfx):

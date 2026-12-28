@@ -208,4 +208,34 @@ class Slide:
         return self.x
 
 
-__all__ = ["Aside", "Bodies", "Slide"]
+class Glass:
+    """Where the players see through themselves, because something is behind them that everybody has to see right now.
+
+    It changes softly in space and in time, so nothing flickers.
+    """
+
+    ACROSS, DOWN = 32, 18
+    COMES, GOES = 7.0, 2.5   # how quickly, in shares of the way per second
+    _Y, _X = (np.mgrid[:DOWN, :ACROSS] + 0.5) * SCREEN_W / ACROSS
+
+    def __init__(self):
+        self.map = np.zeros((self.DOWN, self.ACROSS), np.float32)
+        self.on = False
+
+    def lead(self, dt, things):
+        """Move on. ``things`` are the middle, the width and the height of what has to be seen."""
+        want = np.zeros_like(self.map)
+        for x, y, wide, high in things:
+            far = np.hypot((self._X - x) / wide, (self._Y - y) / high) * 2
+            want = np.maximum(want, np.minimum(np.maximum(3 - 2 * far, 0), 1))  # whole inside, and nothing half as far outside
+        self.map += (want - self.map) * (1 - np.exp(-dt * np.where(want > self.map, self.COMES, self.GOES))).astype(np.float32)
+        self.on = bool(self.map.max() > 0.02)
+        if not self.on:
+            self.map[:] = 0
+
+    @property
+    def picture(self):
+        return cv2.convertScaleAbs(self.map, alpha=255)
+
+
+__all__ = ["Aside", "Bodies", "Glass", "Slide"]

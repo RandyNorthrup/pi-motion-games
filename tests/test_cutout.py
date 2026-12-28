@@ -756,6 +756,17 @@ def test_there_is_room_for_the_arms_before_somebody_stretches_them():
     assert max(stage.cut[begin:]) < 0.01
 
 
+def test_raised_hands_stay_in_the_picture_with_air_above_them():
+    """Whoever has been shown large raises both hands. They are what people play with."""
+    for tall, feet in (165, 300), (220, 330), (270, 350):
+        stage, how, top = Stage(), {"x": 300, "feet": feet, "tall": tall}, feet - 1.1 * tall
+        stage.play(9, lambda _, how=how: how)
+        begin, hands = len(stage.parts), {"hands": ((300 - 0.12 * tall, top), (300 + 0.12 * tall, top))}
+        stage.play(3, lambda _, how=how | hands: how)
+        air = [(top / HIGH - part.top) / part.size for part in stage.parts[begin:]]
+        assert max(stage.cut[begin:]) < 0.003 and min(air) > 0.05
+
+
 def test_the_part_glides():
     stage = Stage()
     stage.play(5, far)

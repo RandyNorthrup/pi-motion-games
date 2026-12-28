@@ -251,10 +251,10 @@ class GfxEngine:
         patches(sheet, x, y, word.face, color, alpha, scale)
 
     # -- shared overlays ----------------------------------------------------------------
-    def mirror(self, players, alpha):
-        """Show the players in the scene: ``People``, or the picture of their room."""
+    def mirror(self, players, alpha=1.0, glass=None):
+        """Show the players in the scene: ``People``, who may see through themselves in some places, or the pale picture of their room."""
         if isinstance(players, People):
-            self.players.draw(players, alpha)
+            self.players.draw(players, glass)
         else:
             self.players.room(players, alpha)
 

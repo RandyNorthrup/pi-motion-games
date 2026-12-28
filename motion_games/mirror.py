@@ -16,6 +16,7 @@ from .framing import WHOLE, Part
 from .vision import SCREEN_H, SCREEN_W
 
 GLIDE = 0.12  # seconds in which the display follows most of the way that the part of the camera picture moves
+GLASS = 0.4   # how much of the game people see through themselves at most, where that is necessary
 LINE = 2.3    # how wide the light line around the people is, in points of a picture of 640x360
 PLANES = "light", "colors", "edges", "room", "detail"
 DETAIL_EVERY = 8        # camera pictures between two looks at the detail of the room, which hardly changes
@@ -105,6 +106,10 @@ void main() {
   gl_FragColor = here;
 }
 """.replace("u_line", str(LINE))
+# The same where people see through themselves (see ``bodies.Glass``). The line stays as it is, so everybody still sees where they are.
+_GLASS_FS = _LINE_FS.replace("uniform float u_size;", "uniform float u_size; uniform sampler2D t2; uniform vec3 u_part;").replace(
+    "  gl_FragColor = here;", "  gl_FragColor = here * (1.0 - u_glass * inner * texture2D(t2, (uv - u_part.xy) * u_part.z).r);").replace(
+    "  if (here.a < 0.99) {", "  float inner = smoothstep(0.85, 1.0, here.a);\n  if (here.a < 0.99) {").replace("u_glass", str(GLASS))
 
 
 @dataclass
@@ -135,7 +140,7 @@ class Mirror:
         ren = self.ren
         self.planes = [Texture.from_array(ren, picture[name]) for name in PLANES]
         self.shader = ren.shader(_PEOPLE_FS)
-        self.line = ren.shader(_LINE_FS)
+        self.line, self.glass, self.window = ren.shader(_LINE_FS), None, None
         self.bare, self.people = ren.target(WIDE, HIGH), ren.target(WIDE, HIGH)
 
     def room(self, rgb, alpha):
@@ -146,15 +151,15 @@ class Mirror:
             self.whole.update(rgb)
         self.ren.quad(self.whole, SCREEN_W / 2, SCREEN_H / 2, SCREEN_W, SCREEN_H, alpha=alpha)
 
-    def draw(self, people, alpha=1.0):
-        """Put the people into the scene."""
+    def draw(self, people, glass=None):
+        """Put the people into the scene. ``glass`` tells where they see through themselves."""
         if people.place is None:
             self.at = self.next = self.taken = None
             self.glided_at = 0.0            # whoever comes next is at once where they belong
             return
         # The graphics chip of a Raspberry Pi would take too long for both steps in one picture of the display.
         if self.next is not None:
-            self._outline()
+            self._outline(glass)
         if people.stamp != self.taken:
             if self.planes is None:
                 self._prepare(people.picture)
@@ -166,12 +171,12 @@ class Mirror:
             self._cut(people)
             self.taken = people.stamp
             if self.at is None:             # nobody was there before
-                self._outline()
+                self._outline(glass)
         left, top, right, bottom = self.at
         part = self._glide(people)
         across, down = SCREEN_W / part.size, SCREEN_H / part.size
         self.ren.quad(self.people.tex, ((left + right) / 2 - part.left) * across, ((top + bottom) / 2 - part.top) * down, (right - left) * across,
-                      (bottom - top) * down, uv=self.at, alpha=alpha)
+                      (bottom - top) * down, uv=self.at)
 
     def _glide(self, people):
         """The part that the display shows. The camera sends fewer pictures than the display shows, so the way in between is divided."""
@@ -191,15 +196,23 @@ class Mirror:
         if people.flip:
             left, right = 1 - right, 1 - left
         # The shadow falls to the right and down.
-        self.next = (max(0.0, left - 0.06), max(0.0, top - 0.06), min(1.0, right + 0.08), min(1.0, bottom + 0.1)), {"u_side": -1.0 if people.flip else 1.0}, people.part.size
+        self.next = (max(0.0, left - 0.06), max(0.0, top - 0.06), min(1.0, right + 0.08), min(1.0, bottom + 0.1)), {"u_side": -1.0 if people.flip else 1.0}, people.part.mirrored() if people.flip else people.part
         (_, top, _, bottom), side, _ = self.next
         self.ren.draw_to(self.bare, (0, 0, 0, 0))
         self.ren.fullscreen(self.shader, *self.planes, rows=(top, bottom), **side, u_calm=people.calm, u_levels=people.levels)
         self.ren.draw_to(None)
 
-    def _outline(self):
+    def _outline(self, glass):
         """The second step: what sets them off from the scene. After it they can be shown."""
-        (self.at, side, size), self.next = self.next, None
+        (self.at, side, part), self.next = self.next, None
+        shader, textures, how = self.line, [self.bare, self.planes[PLANES.index("edges")]], {**side, "u_size": part.size}
+        if glass is not None and glass.on:
+            if self.window is None:
+                self.glass, self.window = self.ren.shader(_GLASS_FS), Texture.from_array(self.ren, glass.picture)
+            else:
+                self.window.update(glass.picture)
+            shader, how = self.glass, {**how, "u_part": (part.left, part.top, 1 / part.size)}
+            textures.append(self.window)
         self.ren.draw_to(self.people, (0, 0, 0, 0))
-        self.ren.fullscreen(self.line, self.bare, self.planes[PLANES.index("edges")], rows=(self.at[1], self.at[3]), **side, u_size=size)
+        self.ren.fullscreen(shader, *textures, rows=(self.at[1], self.at[3]), **how)
         self.ren.draw_to(None)
