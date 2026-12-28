@@ -371,6 +371,26 @@ def test_a_camera_that_goes_away_ends_the_player_camera():
         pass                                 # the last picture is still good
 
 
+def test_a_camera_may_need_a_while_for_its_first_picture(monkeypatch):
+    film, begin = Film(), time.monotonic()
+    source = Camera(lambda t: film.picture()[0])
+    read = source.read
+    monkeypatch.setattr(source, "read", lambda: (time.sleep(max(0, begin + 2.5 - time.monotonic())), read())[1])
+    camera, _ = open_camera(source)
+    assert camera.read() == (False, None) and camera.waking, "whoever waits can do something else in between"
+    assert wait_for(lambda: camera.read()[0], 5) and not camera.waking
+    source.left = 0                          # somebody pulls the plug
+    assert wait_for(lambda: not camera.isOpened()) and not camera.waking
+    camera.release()
+    # Whoever does not want to wait any longer does not take the camera away from the one who still reads from it.
+    begin = time.monotonic() + 1
+    source = Camera(lambda t: film.picture()[0])
+    monkeypatch.setattr(source, "read", lambda: (time.sleep(3), (source.open, None))[1])
+    camera, _ = open_camera(source)
+    camera.release()
+    assert source.open and wait_for(lambda: not source.open, 5)
+
+
 def test_damaged_pictures_are_left_out(monkeypatch):
     good = cv2.imencode(".jpg", living_room())[1].reshape(1, -1)
     bad = np.zeros((1, 500), np.uint8)
@@ -433,11 +453,11 @@ def test_only_people_touch_things_and_the_switch_shows_the_room(studio, monkeypa
             for name in SETTINGS:
                 setattr(worker, name, getattr(studio, name, None))
 
-    def touched(pictures):
-        """Where something was touched, as shares of the width."""
+    def touched(pictures, least=0):
+        """Where something was touched in so many pictures, as shares of the width. A busy computer needs more of them for the ``least``."""
         places, seen, deadline = [], 0, time.monotonic() + 20
-        while seen < pictures:
-            assert time.monotonic() < deadline, "no pictures any more"
+        while seen < pictures or len(places) < least:
+            assert time.monotonic() < deadline, f"only {seen} pictures with {len(places)} touches"
             with worker.lock:
                 news = worker.last_tracking_ts != touched.last
                 touched.last = worker.last_tracking_ts
@@ -457,16 +477,15 @@ def test_only_people_touch_things_and_the_switch_shows_the_room(studio, monkeypa
     try:
         assert wait_for(lambda: studio.latest_people is not None and studio.latest_people.place is not None)
         touched(15)
-        places = touched(60)
         # In the mirror they are on the right, and the curtain on the left.
-        assert len(places) > 10 and places.min() > 0.4
+        assert touched(60, least=10).min() > 0.4
         assert studio.latest_mirror_rgb is None, "the picture of the room does not even leave the camera process"
         assert engine.capture_camera_jpeg("drawn").startswith(b"\xff\xd8"), "whoever aims the camera sees everything"
         studio.apply({"behind": "room"})
         settings()
         assert wait_for(lambda: touched(1) is not None and studio.latest_mirror_rgb is not None)
         touched(15)
-        assert (touched(60) < 0.4).any(), "without the cutout nobody can tell a curtain from a person"
+        assert (touched(60, least=10) < 0.4).any(), "without the cutout nobody can tell a curtain from a person"
         assert opened == [((WIDE, HIGH), True), ((320, 240), False)]
     finally:
         worker.running = False

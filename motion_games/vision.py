@@ -439,6 +439,8 @@ class VisionEngine(threading.Thread):
                 self.prev_gray = None
 
             ok, frame = self.cap.read()
+            if not ok and self.cutting and self.cap.waking:
+                continue  # and look whether another camera is wanted by now
             if not ok or frame is None:
                 self.cap.release()
                 self.tracking_context = None
