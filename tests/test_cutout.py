@@ -16,7 +16,7 @@ from motion_games.engine.field import Field
 from motion_games.framing import CLOSEST, WHOLE, Framing, Part
 from motion_games.mirror import People
 from motion_games.player_camera import PlayerCamera, View
-from motion_games.simulation import CLOTHES, SKIN, SimulatedVision, figure, living_room, mirrored
+from motion_games.simulation import CLOTHES, HAIR, SKIN, SimulatedVision, figure, living_room, mirrored
 from motion_games.vision_worker import SETTINGS, VisionProcess, _WorkerState
 
 LONG = 300          # pictures, as in cutout.c
@@ -199,6 +199,40 @@ def test_people_are_whole_and_nothing_of_the_room_is():
     # They leave.
     gone = [film.show()[1] for _ in range(30)]
     assert max(gone[10:]) < 5 and film.place is None
+
+
+def test_the_wall_between_the_legs_is_left_to_the_display():
+    """The network sees nothing of a narrow gap. The display compares each of its points with the known room."""
+    film, tall, feet, gap = Film(), 200, 345, []
+    for _ in range(20):
+        film.show()
+    top, bottom = (int((feet - share * tall) * SMALL_H / HIGH) for share in (0.27, 0.12))
+    for t in range(110):
+        person = waving(t, x=min(300, -60 + 12 * t), tall=tall, feet=feet)
+        assert film.show(person)[0] > 0.95 or t < 40
+        middle = round(person["x"] * SMALL_W / WIDE - 0.5)
+        gap.append(film.paper["edges"][top:bottom, middle - 1:middle + 2, 0].min(1).max() if t > 50 else 0)
+    assert np.median(gap[51:]) < 160
+
+
+def test_a_face_as_bright_as_the_wall_stays_between_dark_hair():
+    wall, tall, feet = np.full((HIGH, WIDE, 3), SKIN, np.uint8), 300, 350
+    wall[300:] = 90, 110, 140
+    film = Film(wall)
+    for _ in range(20):
+        film.show()
+    least = []
+    for t in range(80):
+        x, up = min(300, -60 + 12 * t) + 6 * np.sin(t / 6), np.clip((t - 40) / 12, 0, 1)     # they come in and raise both arms
+        high, head = feet - tall * (0.6 + 0.45 * up), (int(x), int(feet - 0.905 * tall))
+        picture, nobody, face = wall.copy(), np.zeros((HIGH, WIDE), np.uint8), np.zeros((HIGH, WIDE), np.uint8)
+        figure(picture, nobody, x, feet, tall, ((x - 50, high), (x + 50, high)), ((60, 40, 40), (50, 40, 40)))
+        cv2.ellipse(picture, head, (30, 39), 0, 0, 360, HAIR, -1, cv2.LINE_AA)
+        cv2.ellipse(picture, head, (15, 21), 0, 0, 360, SKIN, -1, cv2.LINE_AA)
+        cv2.ellipse(face, head, (13, 18), 0, 0, 360, 255, -1)
+        film.engine.look(split(cv2.blur(picture, (3, 3))), film.paper)
+        least.append(film.paper["edges"][..., 0][small(face) > 200].min() if t > 30 else 255)
+    assert min(least) > 200
 
 
 def test_light_and_a_bumped_camera_do_not_bring_back_the_room():
