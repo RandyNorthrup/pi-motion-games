@@ -7,7 +7,7 @@ import numpy as np
 
 from .bodies import Aside, Bodies, Slide
 from .engine.field import Field
-from .gfx import BLUE, GOLD, GREEN, INK, RED, WHITE
+from .gfx import BLUE, GOLD, GREEN, INK, PINK, RED, WHITE
 from .mirror import People
 from .vision import SCREEN_H as H, SCREEN_W as W
 
@@ -426,7 +426,7 @@ class Game(Scene):
         nod = math.sin(self.age * 5) * 8
         feet = room.view_mode == "floor" and not room.blind
         self.fx.ui.draw(FEET if feet else HAND, W / 2 - 150, middle + 76 + nod, 74)
-        gfx.text("Step in to play!" if feet else "Touch to play!" if room.blind else "Wave to play!", W / 2 - 100, middle + 78, 36, GOLD, align=0)
+        gfx.text("Step in to play!" if feet else "Touch to play!" if room.blind else "Wave to play!", W / 2 - 100, middle + 78, 36, PINK, align=0)
 
     def hud(self):
         """The display during a round, made of quads only: images, plates and lettering."""
@@ -520,5 +520,5 @@ class Flock:
         return limited
 
 
-__all__ = ["Aside", "BLUE", "FEET", "GOLD", "GREEN", "Game", "Effects", "Flock", "HAND", "HEART", "H", "INK", "MEDAL", "POPPER", "Particles",
+__all__ = ["Aside", "BLUE", "FEET", "GOLD", "GREEN", "Game", "Effects", "Flock", "HAND", "HEART", "H", "INK", "MEDAL", "PINK", "POPPER", "Particles",
            "RAINBOW", "RED", "Room", "STAR", "Scene", "Slide", "TAU", "TROPHY", "W", "WHITE", "CROWN", "CLOCK", "bounce", "clamp", "ease"]

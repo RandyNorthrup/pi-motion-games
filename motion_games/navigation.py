@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from .gfx import GOLD, GREEN, WHITE
+from .gfx import GREEN, PINK, WHITE
 from .stage import H, TAU, W, bounce, clamp
 from .turns import ANIMALS, animal
 
@@ -46,8 +46,8 @@ def progress(gfx, x, y, radius, share):
     lit = np.arange(DOTS) < share * DOTS
     angle = np.arange(DOTS) * (TAU / DOTS) - TAU / 4
     size = np.where(lit, radius * 0.27, radius * 0.15)
-    gfx.draw(gfx.disc, x, y, radius * 2.6, color=NIGHT, alpha=0.62)
-    gfx.ren.sprites(gfx.disc, x + np.cos(angle) * radius, y + np.sin(angle) * radius, size, size, color=np.where(lit[:, None], GOLD, WHITE),
+    gfx.draw(gfx.disc, x, y, radius * 2.6, color=NIGHT, alpha=0.8)
+    gfx.ren.sprites(gfx.disc, x + np.cos(angle) * radius, y + np.sin(angle) * radius, size, size, color=np.where(lit[:, None], PINK, WHITE),
                     alpha=np.where(lit, 1.0, 0.5))
 
 
@@ -158,7 +158,7 @@ class WayOut:
         if fill > 0.05:
             width = 90 + gfx.width("All games", 36)
             gfx.plate(house.x + 20 + width / 2, house.y, width, 66, NIGHT, 0.92 * clamp(fill * 5), 33)
-            gfx.text("All games", house.x + 74, house.y, 36, GOLD, align=0, alpha=clamp(fill * 5))
+            gfx.text("All games", house.x + 74, house.y, 36, PINK, align=0, alpha=clamp(fill * 5))
         gfx.plate(house.x, house.y, 78, 78, NIGHT, 0.86, 39)
         house.ring(gfx, 48)
         gfx.draw(gfx.house, house.x, house.y, 50 + 10 * fill)
@@ -174,7 +174,7 @@ class WayOut:
         gfx.plate(W / 2, H / 2, 860 * grow, 470 * grow, NIGHT, 0.96, 60)
         if self.age < 0.2:
             return
-        gfx.text("Stop playing?", W / 2, H / 2 - 168, 64, GOLD)
+        gfx.text("Stop playing?", W / 2, H / 2 - 168, 64, PINK)
         for spot, color, sign, title in ((self.keep, (38, 134, 74), gfx.play, "Keep playing"), (self.leave, (196, 84, 40), gfx.house, "All games")):
             card(gfx, spot, color, title)
             gfx.draw(sign, spot.x, spot.y - 26, 120)
@@ -228,10 +228,10 @@ class Callout:
         if fade > 0:
             width = max(gfx.width(title, 38), gfx.width(how, 28) if how else 0) + 150
             gfx.plate(W - 24 - width / 2, spot.y, width, 104 if how else 74, NIGHT, 0.93 * fade, 40)
-            gfx.text(title, W - width + 6, spot.y - (18 if how else 0), 38, GOLD, align=0, alpha=fade)
+            gfx.text(title, W - width + 6, spot.y - (18 if how else 0), 38, PINK, align=0, alpha=fade)
             if how:
                 gfx.text(how, W - width + 6, spot.y + 26, 28, edge=None, align=0, alpha=fade)
         beat = 1 if answered else 1 + 0.06 * math.sin(self.age * 6)
-        gfx.draw(gfx.disc, spot.x, spot.y, 118 * grow * beat, color=GREEN if answered else GOLD)
+        gfx.draw(gfx.disc, spot.x, spot.y, 118 * grow * beat, color=GREEN if answered else PINK)
         self.faces.draw(number % len(ANIMALS), spot.x, spot.y, 104 * grow * beat)
         spot.ring(gfx, 62)

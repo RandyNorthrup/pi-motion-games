@@ -504,7 +504,7 @@ function drawMarks() {
   const canvas = $("marks"), pen = canvas.getContext("2d");
   pen.clearRect(0, 0, canvas.width, canvas.height);
   if (!corners?.length) return;
-  pen.strokeStyle = pen.fillStyle = "#ffd148";
+  pen.strokeStyle = pen.fillStyle = getComputedStyle(canvas).getPropertyValue("--pick");
   pen.lineWidth = 4;
   pen.beginPath();
   corners.forEach(([x, y]) => pen.lineTo(x * 2, y * 2));

@@ -3,7 +3,7 @@
 import numpy as np
 
 from .engine.render import Texture
-from .gfx import GOLD, INK, WHITE
+from .gfx import INK, PINK, WHITE
 from .network import other_way
 from .vision import SCREEN_H as H, SCREEN_W as W
 
@@ -56,7 +56,7 @@ class ConnectCard:
     def _paint(self, ways, first_password):
         gfx = self.gfx
         gfx.plate(W / 2, H / 2, self.wide, 600, NIGHT, 1.0, 56)
-        gfx.text("Control the studio with your phone", W / 2, 106, 48, GOLD, fit=880)
+        gfx.text("Control the studio with your phone", W / 2, 106, 48, PINK, fit=880)
         if ways.near:
             self._paint_both(ways)
         elif ways.join:
@@ -66,7 +66,7 @@ class ConnectCard:
         else:
             self._paint_nothing()
         if first_password:
-            gfx.text(f"First admin password: {first_password}", W / 2, 604, 34, GOLD, edge=None, fit=880)
+            gfx.text(f"First admin password: {first_password}", W / 2, 604, 34, PINK, edge=None, fit=880)
         elif ways.join:
             gfx.text("The controls open by themselves after joining.", W / 2, 604, 28, SOFT, edge=None, fit=880)
 
@@ -74,7 +74,7 @@ class ConnectCard:
         """Phones in the other network need one code, and all others the two on the right."""
         gfx, (network, address) = self.gfx, other_way(ways.wifi)
         for x, text, wide in ((235, f"Phone in {network}", 340), (835, "Any other phone", 740)):
-            gfx.text(text, x, 160, 34, GOLD, fit=wide)
+            gfx.text(text, x, 160, 34, PINK, fit=wide)
         gfx.rect(431, 146, 2, 414, SOFT, 0.35)
         self._paint_code(ways.near, 235, "Open the controls", address, "Nothing else is needed.")
         self._paint_hotspot(ways, (632, 1038))
@@ -138,8 +138,8 @@ class Messages:
         gfx.rect(0, 0, W, H, (10, 6, 30), 0.45)
         gfx.plate(W / 2, H / 2, 420, 150, NIGHT, 0.95, 48)
         for x in (-1, 1):
-            gfx.plate(W / 2 - 130 + x * 15, H / 2, 18, 64, GOLD, 1.0, 8)
-        gfx.text("Paused", W / 2 + 34, H / 2, 72, GOLD)
+            gfx.plate(W / 2 - 130 + x * 15, H / 2, 18, 64, PINK, 1.0, 8)
+        gfx.text("Paused", W / 2 + 34, H / 2, 72, PINK)
 
     def curtain(self, name, accent, alpha):
         """Covers a change of scenes."""

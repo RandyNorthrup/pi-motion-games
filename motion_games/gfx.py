@@ -20,6 +20,8 @@ ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 INK = (38, 24, 74)
 WHITE = (255, 255, 255)
 GOLD = (255, 209, 72)
+PINK = (255, 166, 226)          # of the nebula on the cover: what people can choose, and what they are told. No team has it, and gold is for points
+DEEP = (14, 6, 32)              # the edge of pink letters in front of a picture
 RED = (255, 92, 92)
 BLUE = (74, 152, 255)
 GREEN = (92, 214, 124)
@@ -264,9 +266,9 @@ class GfxEngine:
         for x, y in SCREEN_POINTS:
             self.draw(self.ring, x, y, 46, color=GREEN)
         for b in blobs:
-            self.draw(self.ring, b.x, b.y, 34, color=GOLD)
-            self.line(b.x - 20, b.y, b.x + 20, b.y, GOLD)
-            self.line(b.x, b.y - 20, b.x, b.y + 20, GOLD)
+            self.draw(self.ring, b.x, b.y, 34, color=PINK)
+            self.line(b.x - 20, b.y, b.x + 20, b.y, PINK)
+            self.line(b.x, b.y - 20, b.x, b.y + 20, PINK)
 
     def draw_calibration_frame(self, dot, subtitle):
         self.ren.clear((16, 20, 28, 255))
