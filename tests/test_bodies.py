@@ -179,6 +179,22 @@ def test_the_clock_is_not_in_front_of_a_face(gfx):
     assert room.bodies.cover(scene.top.x, 60, scene.banner, 110) < 0.1 and abs(scene.top.x - 640) < 400
 
 
+def shoot(gfx, scene, room):
+    """The scene with these people, as large as their picture."""
+    for _ in range(3):
+        room.mirror.stamp += 1
+        gfx.ren.clear()
+        scene.render(room, hud=False)
+        shown = cv2.resize(gfx.ren.screenshot()[..., :3], (WIDE, HIGH), interpolation=cv2.INTER_AREA).astype(int)
+        gfx.ren.present()
+    return shown
+
+
+def everywhere():
+    """Somebody in white so near that nothing else is in the picture."""
+    return SimulatedVision.cut_out(np.full((HIGH, WIDE, 3), 250, np.uint8), np.full((HIGH, WIDE), 255, np.uint8), 5.0)
+
+
 # -- the scenes -----------------------------------------------------------------------------------
 class Watch:
     """Notes where a scene draws things, and how long each of them has been out of sight."""
@@ -265,20 +281,50 @@ def test_people_are_solid_and_only_a_little_glassy_where_something_has_to_be_see
     room = Room(view_mode="mirror", mirror=people)
     room.bodies.see(people)
     gfx.mirror(People(people.picture, None, 0.0))
-    for frame in range(90):
+    for _ in range(90):
         scene.advance(DT, room)
-        if frame > 86:
-            people.stamp += 1
-            gfx.ren.clear()
-            scene.render(room, hud=False)
-            shown = cv2.resize(gfx.ren.screenshot()[..., :3], (WIDE, HIGH), interpolation=cv2.INTER_AREA).astype(int)
-            gfx.ren.present()
+    shown, glass = shoot(gfx, scene, room), scene.glass
+    scene.glass = Glass()
+    solid = shoot(gfx, scene, room)
+    assert glass.on
     inside = cv2.erode(mask, np.ones((9, 9))) > 0
     red, blue = shown[..., 0][inside], shown[..., 2][inside]
     assert 80 < blue.max() < 130 and red.min() > 0.58 * red.max(), "never less than 60 percent of them"
     assert np.mean(blue < 50) > 0.45, "and about half of them is solid even if they stand exactly there"
-    lightest = cv2.dilate(shown.min(axis=2).astype(np.uint8), np.ones((3, 3)))
-    assert np.percentile(lightest[(mask > 0) & (cv2.erode(mask, np.ones((3, 3))) < 255)], 20) > 130, "and the outline is there"
+    lines = [cv2.dilate(picture.min(axis=2).astype(np.uint8), np.ones((3, 3))) for picture in (shown, solid)]
+    behind, edge = cv2.resize(glass.map, (WIDE, HIGH)) > 0.7, (mask > 0) & (cv2.erode(mask, np.ones((3, 3))) == 0)
+    assert np.percentile(lines[1][behind & edge], 20) > 130
+    assert np.mean(lines[0][behind & edge]) > 0.92 * np.mean(lines[1][behind & edge]), "and the outline stays as bright as everywhere"
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_people_see_through_themselves_at_the_right_place(gfx, flip):
+    """Also if the display shows only a part of the camera picture."""
+    scene, people = SCENES["lava_floor"](gfx, Quiet()), everywhere()
+    people.flip, people.part = flip, Part(0.05, 0.3, 0.625)
+    scene.draw = lambda room: gfx.rect(0, 0, 1280, 720, (0, 0, 255))
+    scene.signs = lambda room: None
+    scene.glass.lead(9.0, [(330, 500, 200, 200)])
+    gfx.mirror(People(people.picture, None, 0.0))
+    shown = shoot(gfx, scene, Room(view_mode="mirror", mirror=people))
+    y, x = np.nonzero(shown[..., 0] < shown[..., 0].max() * 0.8)
+    assert len(x) > 200 and np.hypot(x.mean() * 2 - 330, y.mean() * 2 - 500) < 25
+
+
+@pytest.mark.parametrize(("name", "ball", "x", "y"), [("pinball", [640.0, 300.0, 0.0, 0.0, 0.0], 640, 300), ("bowling", [0.0, 2.0, 0.0, 0.0, 0.0], 640, None)])
+def test_a_ball_rolls_in_front_of_people(gfx, name, ball, x, y):
+    scene, room = SCENES[name](gfx, Quiet()), Room(view_mode="mirror", mirror=everywhere())
+    scene.phase, scene.rest = "play", 1.0
+    gfx.mirror(People(room.mirror.picture, None, 0.0))
+    without = shoot(gfx, scene, room)
+    if name == "pinball":
+        scene.balls = [ball]
+    else:
+        scene.ball = ball
+        _, y, scale = scene.place(*ball[:2])
+        y -= 50 * scale
+    change = np.abs(shoot(gfx, scene, room) - without).max(axis=2)[int(y) // 2 - 6:int(y) // 2 + 6, x // 2 - 6:x // 2 + 6]
+    assert np.median(change) > 80
 
 
 @pytest.mark.parametrize("name", [name for name, scene in SCENES.items() if issubclass(scene, Game)])
@@ -286,7 +332,7 @@ def test_points_and_clock_can_be_read_on_a_white_sleeve(gfx, name):
     scene = SCENES[name](gfx, Quiet())
     scene.start(Room(view_mode="mirror"))
     scene.phase = "play"
-    room = Room(view_mode="mirror", mirror=SimulatedVision.cut_out(np.full((HIGH, WIDE, 3), 250, np.uint8), np.full((HIGH, WIDE), 255, np.uint8), 5.0))
+    room = Room(view_mode="mirror", mirror=everywhere())
     gfx.mirror(People(room.mirror.picture, None, 0.0))
     gfx.ren.clear()
     scene.render(room)
