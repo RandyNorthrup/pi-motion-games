@@ -1,0 +1,552 @@
+"""Cutting the players out of their room: the engine, its libraries, the camera and the picture. All people here are drawn."""
+
+from pathlib import Path
+import shutil
+import threading
+import time
+
+import cv2
+import numpy as np
+import pytest
+
+from motion_games import cutout, vision
+from motion_games.app import GONE, UNSEEN, Show
+from motion_games.cutout import HIGH, PICTURE, SMALL_H, SMALL_W, SOMEBODY, WIDE, Cutout, CutoutError, Decoder, fit, split
+from motion_games.mirror import People
+from motion_games.player_camera import PlayerCamera
+from motion_games.simulation import CLOTHES, SKIN, SimulatedVision, figure, living_room, mirrored
+from motion_games.vision_worker import SETTINGS, VisionProcess, _WorkerState
+
+LONG = 300          # pictures, as in cutout.c
+REFERENCE = np.load(Path(__file__).with_name("person.npz"))
+
+
+def small(mask):
+    return cv2.resize(mask, (SMALL_W, SMALL_H), interpolation=cv2.INTER_AREA)
+
+
+class Film:
+    """What a camera sees of a room, and what the engine makes of it."""
+
+    def __init__(self, room=None):
+        self.engine, self.paper, self.taken = Cutout(), np.zeros((), PICTURE), 0
+        self.room = living_room() if room is None else room
+        self.noise = [np.random.default_rng(seed).normal(0, 1.5, (HIGH, WIDE, 3)).astype(np.float32) for seed in range(5)]
+
+    def picture(self, *people, light=1.0, moved=0):
+        """(picture, mask) of people, in some light, by a camera that has been bumped."""
+        picture, mask = self.room.copy(), np.zeros((HIGH, WIDE), np.uint8)
+        for person in people:
+            figure(picture, mask, **person)
+        if moved:
+            picture, mask = np.roll(picture, moved, 1), np.roll(mask, moved, 1)
+        self.taken += 1
+        return cv2.convertScaleAbs(cv2.add(cv2.blur(picture, (3, 3)).astype(np.float32) * light, self.noise[self.taken % 5])), small(mask)
+
+    def show(self, *people, **how):
+        """(share of the people that is visible, places that are visible although nobody is there)"""
+        picture, mask = self.picture(*people, **how)
+        self.place = self.engine.look(split(picture), self.paper)
+        return self.compare(mask)
+
+    def compare(self, mask):
+        shown, around = self.engine.people > 127, cv2.dilate(mask, np.ones((5, 5), np.uint8)) > 0
+        inside = mask > 250
+        return float(shown[inside].mean()) if inside.any() else 1.0, int(np.count_nonzero(shown & ~around))
+
+    def hold(self, pictures, *people):
+        """The same for a long time. Returns the smallest share of the people that was visible in between."""
+        different = [self.picture(*people) for _ in range(5)]
+        different, mask = [split(picture) for picture, _ in different], different[0][1]
+        least = 1.0
+        for number in range(pictures):
+            self.place = self.engine.look(different[number % 5], self.paper)
+            least = min(least, self.compare(mask)[0])
+        return least
+
+
+def waving(t, x=300, tall=300, feet=350, **more):
+    """Somebody who waves with one hand and does not stand quite still."""
+    x += 6 * np.sin(t / 6)
+    return {"x": x, "feet": feet, "tall": tall, "hands": ((x - tall * (0.33 + 0.05 * np.sin(t / 4)), feet - tall * (0.75 + 0.18 * np.sin(t / 5))), None), **more}
+
+
+# -- the network, and the libraries that hold it ------------------------------------------------
+def test_the_network_says_the_same_as_the_original():
+    """scripts/build_person.py has asked the original."""
+    engine, found = Cutout(), np.empty((SMALL_H, SMALL_W), np.uint8)
+    planes = [np.ascontiguousarray(REFERENCE[f"small_{name}"]) for name in ("light", "blue", "red")]
+    engine.library.cut_find(engine.handle, *(plane.ctypes.data for plane in planes), 256, 144, 128, 72, 0, SMALL_W, found.ctypes.data)
+    off = np.abs(found.astype(int) - REFERENCE["small_found"])
+    assert np.count_nonzero(REFERENCE["small_found"] > 127) > 500, "there are two people in the picture"
+    assert off.mean() < 0.3 and off.max() < 25
+    # The same for a part of the large picture. That is made smaller in another way, so the edges are a little different.
+    planes = [np.ascontiguousarray(REFERENCE[name]) for name in ("light", "blue", "red")]
+    for part, original in zip(REFERENCE["parts"], REFERENCE["found"], strict=True):
+        engine._part = tuple(int(edge) for edge in part)
+        found = engine.find(planes)
+        assert np.array_equal(found > 0, original > 0), "it only speaks about what it has seen"
+        assert np.count_nonzero((found > 127) != (original > 127)) < 0.05 * np.count_nonzero(original > 127)
+
+
+def test_every_library_was_built_from_the_present_source():
+    """If this fails, run scripts/build_cutout.py."""
+    libraries = sorted(path.name for path in cutout.LIBRARIES.iterdir())
+    assert libraries == ["cutout-linux-aarch64.so", "cutout-linux-armv7.so", "cutout-linux-x86_64.so", "cutout-windows-x86_64.dll"]
+    for name in libraries:
+        assert cutout.stamp().encode() in (cutout.LIBRARIES / name).read_bytes(), name
+
+
+@pytest.mark.parametrize(("machine", "bits", "facts", "library"), [
+    ("aarch64", 8, "", "cutout-linux-aarch64.so"), ("aarch64", 4, "Features : fp asimd crc32", "cutout-linux-armv7.so"),
+    ("armv7l", 4, "Features : half thumb neon vfpv4", "cutout-linux-armv7.so"), ("armv6l", 4, "Features : half thumb vfp", None),
+    ("x86_64", 8, "", "cutout-linux-x86_64.so"), ("riscv64", 8, "", None)])
+def test_each_computer_gets_the_library_that_it_can_run(monkeypatch, machine, bits, facts, library):
+    monkeypatch.setattr(cutout.platform, "machine", lambda: machine)
+    monkeypatch.setattr(cutout.sys, "platform", "linux")
+    monkeypatch.setattr(cutout, "SUFFIX", ".so")
+    monkeypatch.setattr(cutout.C, "sizeof", lambda _kind: bits)
+    real = cutout.Path.read_text
+    monkeypatch.setattr(cutout.Path, "read_text", lambda path, **how: facts if path.name == "cpuinfo" else real(path, **how))
+    found = cutout.shipped()
+    assert (found and found.name) == library
+
+
+def test_a_ready_library_needs_no_compiler(monkeypatch):
+    if cutout.shipped() is None:
+        pytest.skip("there is no library for this computer")
+    monkeypatch.setattr(cutout, "build", lambda: pytest.fail("it looks for a compiler"))
+    assert Cutout().handle
+
+
+def test_a_compiler_makes_the_same_engine_where_no_library_fits(monkeypatch, tmp_path):
+    try:
+        cutout._compiler()
+    except CutoutError:
+        pytest.skip("no compiler")
+    planes = [np.ascontiguousarray(REFERENCE[name]) for name in ("light", "blue", "red")]
+    ready = Cutout().find(planes)
+    monkeypatch.setattr(cutout, "LIBRARIES", tmp_path / "nothing")
+    monkeypatch.setattr(cutout, "CACHE", tmp_path / "cache")
+    built = Cutout().find(planes)
+    assert np.abs(ready.astype(int) - built).max() < 12
+    assert len(list((tmp_path / "cache").iterdir())) == 1
+    monkeypatch.setattr(cutout, "_compiler", lambda: pytest.fail("it has built this before"))
+    assert Cutout().handle
+
+
+def test_without_a_library_and_a_compiler_it_says_so(monkeypatch, tmp_path):
+    monkeypatch.setattr(cutout, "LIBRARIES", tmp_path)
+    monkeypatch.setattr(cutout, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setenv("PROGRAMFILES", str(tmp_path))
+    with pytest.raises(CutoutError, match="gcc"):
+        Cutout()
+
+
+# -- camera pictures ------------------------------------------------------------------------------
+@pytest.mark.parametrize("kind", ["420", "422", "444"])
+def test_jpegs_are_unpacked_into_planes(kind):
+    picture = cv2.GaussianBlur(living_room(), (9, 9), 0)
+    jpeg = cv2.imencode(".jpg", picture, [cv2.IMWRITE_JPEG_QUALITY, 95, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, getattr(cv2, f"IMWRITE_JPEG_SAMPLING_FACTOR_{kind}")])[1]
+    unpack = Decoder()
+    for plane, right in zip(unpack(jpeg), split(picture), strict=True):
+        assert np.abs(cv2.resize(plane, right.shape[::-1], interpolation=cv2.INTER_AREA).astype(int) - right).mean() < 2
+    assert unpack(b"no picture at all") is None
+    torn = unpack(jpeg.tobytes()[:len(jpeg) // 2])
+    assert torn is None or torn[0].shape == (HIGH, WIDE), "a torn picture stops nobody"
+    assert unpack(jpeg)[0].shape == (HIGH, WIDE)
+
+
+def test_every_shape_of_picture_fills_the_display():
+    wide = np.zeros((480, 640, 3), np.uint8)
+    wide[60:420] = 200                       # what remains of 4:3
+    for picture, bright in (wide, 200), (np.full((720, 1280, 3), 90, np.uint8), 90), (np.full((240, 320, 3), 50, np.uint8), 50):
+        light, blue, red = fit(split(picture))
+        assert light.shape == (HIGH, WIDE) and blue.shape == red.shape == (HIGH // 2, WIDE // 2)
+        assert np.abs(light[4:-4].astype(int) - bright).max() < 3
+        assert all(plane.flags.c_contiguous for plane in (light, blue, red))
+
+
+def test_a_camera_without_compression_gives_the_same_planes():
+    bgr = cv2.GaussianBlur(living_room(), (9, 9), 0)
+    light, blue, red = split(bgr)
+    raw = np.empty((HIGH, WIDE, 2), np.uint8)
+    raw[:, :, 0], raw[:, ::2, 1], raw[:, 1::2, 1] = light, blue.repeat(2, 0), red.repeat(2, 0)
+    paper = np.zeros((), PICTURE)
+    Cutout().look(fit(PlayerCamera._planes(raw, None)), paper)
+    assert np.array_equal(paper["light"], light)
+    assert np.array_equal(paper["colors"], np.dstack((blue, red)))
+
+
+# -- who is a person ------------------------------------------------------------------------------
+def test_people_are_whole_and_nothing_of_the_room_is():
+    film = Film()
+    for _ in range(20):
+        assert film.show() == (1.0, 0) and film.place is None
+    film_of = [film.show(waving(t, x=min(300, -60 + 12 * t))) for t in range(90)]
+    assert min(share for share, _ in film_of[40:]) > 0.95
+    assert max(room for _, room in film_of) < 5
+    left, top, right, bottom = film.place
+    assert 0.2 < left < 0.35 < 0.55 < right < 0.65 and top < 0.2 and bottom > 0.93
+    edges = film.paper["edges"][..., 0]
+    assert (edges[film.engine.people > 250] > 127).all() and not edges[:, 100:].any(), "the display gets the same people"
+    # Somebody who stands perfectly still from now on is still somebody.
+    assert film.hold(LONG + 100, waving(89)) > 0.95
+    # They leave.
+    gone = [film.show()[1] for _ in range(30)]
+    assert max(gone[10:]) < 5 and film.place is None
+
+
+def test_light_and_a_bumped_camera_do_not_bring_back_the_room():
+    room, dice = living_room().copy(), np.random.default_rng(3)
+    for x, y, w, h in dice.integers((0, 0, 15, 15), (600, 330, 90, 70), (60, 4)).tolist():
+        cv2.rectangle(room, (x, y), (x + w, y + h), dice.integers(30, 220, 3).tolist(), -1)
+    film = Film(room)
+    for t in range(60):
+        film.show(waving(t))
+    darker = [film.show(waving(60), light=0.55)]
+    known = film.paper["room"][..., 0].astype(int)[:, 90:]
+    assert np.abs(known - small(film.paper["light"])[:, 90:]).mean() < 5, "it knows at once how the room looks in this light"
+    darker += [film.show(waving(t), light=0.55) for t in range(61, 90)]
+    assert max(room for _, room in darker) < 20 and min(share for share, _ in darker) > 0.9
+    bumped = [film.show(waving(t), light=0.55, moved=40) for t in range(90, 130)]
+    assert max(room for _, room in bumped) < 0.03 * SMALL_W * SMALL_H
+    assert max(room for _, room in bumped[10:]) < 20 and min(share for share, _ in bumped[10:]) > 0.9
+
+
+def test_two_small_players_far_apart_are_both_there():
+    film = Film()
+    for _ in range(20):
+        film.show()
+    how = {"tall": 210, "feet": 310}
+    together = [film.show(waving(t, x=min(130, 6 * t - 60), **how), waving(t + 9, x=max(530, 700 - 6 * t), clothes=CLOTHES[1], **how)) for t in range(140)]
+    assert np.mean([share for share, _ in together[60:]]) > 0.9 and min(share for share, _ in together[60:]) > 0.8
+
+
+def test_a_thing_that_looks_like_a_person_belongs_to_the_room():
+    room, doll = living_room().copy(), np.zeros((HIGH, WIDE), np.uint8)
+    figure(room, doll, 430, 345, 230, clothes=CLOTHES[2])
+    film, doll = Film(room), small(doll) > 250
+    film.hold(LONG + 40)
+    assert film.place is None
+    seen = []
+    for t in range(110):
+        x = min(250, -80 + 5 * t)            # somebody comes in and touches it
+        film.show({"x": x, "feet": 355, "tall": 310, "hands": (None, (410 + 25 * np.sin(t / 5), 200 + 50 * np.sin(t / 7)) if t > 60 else None)})
+        seen.append(film.engine.people[:, 88:][doll[:, 88:]].mean() / 255)
+    assert max(seen) < 0.1
+
+
+def test_whoever_has_only_sat_still_so_far_can_wave_to_join():
+    film = Film()
+    film.hold(LONG + 40, waving(0))
+    assert film.place is None, "nobody can tell them from a thing"
+    joined = [film.show(waving(t)) for t in range(60)]
+    assert min(share for share, _ in joined[20:]) > 0.95 and max(room for _, room in joined) < 5
+
+
+# -- the camera -----------------------------------------------------------------------------------
+class Camera:
+    """A cv2.VideoCapture of a film. ``raw`` pictures are JPEGs."""
+
+    def __init__(self, picture, raw=True, pictures=10**6):
+        self.picture, self.raw, self.left, self.number, self.open = picture, raw, pictures, 0, True
+
+    def isOpened(self):  # noqa: N802
+        return self.open
+
+    def read(self):
+        time.sleep(1 / 60)
+        if self.number >= self.left or not self.open:
+            return False, None
+        self.number += 1
+        picture = self.picture(self.number)
+        return True, cv2.imencode(".jpg", picture)[1].reshape(1, -1) if self.raw else picture
+
+    def release(self):
+        self.open = False
+
+
+def wait_for(condition, seconds=20):
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return condition()
+
+
+def open_camera(camera, **options):
+    papers, shown = [np.zeros((), PICTURE) for _ in range(4)], []
+    turn = iter(range(10**6))
+    return PlayerCamera(camera, lambda: papers[next(turn) % 4], lambda **facts: shown.append(facts), gray=(160, 90), small=(320, 240), **options), shown
+
+
+def test_the_player_camera_shows_people_and_tells_where_they_are():
+    film, before = Film(), threading.active_count()
+    camera, shown = open_camera(Camera(lambda t: film.picture(waving(t, x=200))[0]))
+    assert wait_for(lambda: shown and shown[-1]["place"])
+    ok, view = camera.read()
+    assert ok and view.gray.shape == (90, 160) and view.picture is None, "color pictures cost time, so nobody gets them unasked"
+    assert wait_for(lambda: np.count_nonzero(camera.read()[1].people > 127) > SOMEBODY)
+    ok, view = camera.read()
+    assert np.median(np.nonzero(view.people > 127)[1]) > 0.55 * SMALL_W, "like in a mirror"
+    assert view.stamp <= shown[-1]["stamp"] and shown[-1]["flip"]
+    camera.wanted = time.monotonic()
+    assert wait_for(lambda: camera.read()[1].picture is not None)
+    camera.release()
+    assert not camera.capture.open and not camera.isOpened()
+    assert threading.active_count() == before
+    assert camera.read() == (False, None)
+
+
+def test_a_camera_that_goes_away_ends_the_player_camera():
+    film = Film()
+    camera, _ = open_camera(Camera(lambda t: film.picture()[0], pictures=5))
+    assert wait_for(lambda: not camera.isOpened())
+    camera.release()
+    while camera.read()[0]:
+        pass                                 # the last picture is still good
+
+
+def test_damaged_pictures_are_left_out(monkeypatch):
+    good = cv2.imencode(".jpg", living_room())[1].reshape(1, -1)
+    bad = np.zeros((1, 500), np.uint8)
+    source = Camera(None)
+    monkeypatch.setattr(source, "read", lambda: (time.sleep(0.02), (True, bad if (number := next(turn)) < 40 and number % 2 else good))[1])
+    turn = iter(range(10**6))
+    camera, shown = open_camera(source)
+    assert wait_for(lambda: next(turn) > 80 and len(shown) > 3)
+    assert camera.isOpened()
+    camera.release()
+
+
+def test_without_an_engine_nobody_is_shown_and_somebody_hears_why():
+    def engine():
+        raise CutoutError("no engine")
+
+    film = Film()
+    camera, shown = open_camera(Camera(lambda t: film.picture(waving(t))[0]), engine=engine)
+    ok, view = camera.read()
+    assert wait_for(lambda: camera.problem) == "no engine"
+    assert ok and view.people is None and not shown, "the room stays hidden"
+    camera.release()
+
+
+# -- what counts as a touch -----------------------------------------------------------------------
+class Pipe:
+    """The end of a pipe that hands everything to the studio at once."""
+
+    def __init__(self, bridge):
+        self.bridge = bridge
+
+    def send(self, message):
+        kind, value = message
+        self.bridge._receive(kind, dict(value) if isinstance(value, dict) else value)
+
+
+def test_only_people_touch_things_and_the_switch_shows_the_room(studio, monkeypatch):
+    film, opened = Film(), []
+
+    def picture(t):
+        """Somebody waves on the left, and a curtain moves on the right."""
+        image = film.picture(waving(t, x=200, tall=280))[0]
+        across = round(520 + 60 * np.sin(t / 5))
+        image[40:300, across:across + 60] = (40, 40, 160)
+        return image
+
+    def open_capture(_cam_id, _exposure=None, size=(320, 240), raw=False):
+        opened.append((size, raw))
+        return Camera(picture, raw)
+
+    monkeypatch.setattr(vision, "_open_v4l_capture", open_capture)
+    monkeypatch.setattr(vision, "discover_cameras", lambda *_args, **_options: [{"id": "drawn", "label": "drawn", "path": "none"}])
+    studio.apply({"view_mode": "mirror"})
+    studio.player_cam_id = studio.screen_cam_id = "drawn"
+    bridge = VisionProcess(studio)
+    worker = _WorkerState(bridge._shared, Pipe(bridge))
+
+    def settings():
+        with worker.lock:
+            for name in SETTINGS:
+                setattr(worker, name, getattr(studio, name, None))
+
+    def touched(pictures):
+        """Where something was touched, as shares of the width."""
+        places, seen, deadline = [], 0, time.monotonic() + 20
+        while seen < pictures:
+            assert time.monotonic() < deadline, "no pictures any more"
+            with worker.lock:
+                news = worker.last_tracking_ts != touched.last
+                touched.last = worker.last_tracking_ts
+                if news:
+                    worker.publish()
+            if news:
+                seen += 1
+                places += [blob.x / vision.SCREEN_W for blob in studio.latest_blobs]
+            time.sleep(0.002)
+        return np.array(places)
+
+    touched.last = 0.0
+    settings()
+    worker.scene_id = "koi_pond"
+    engine = vision.VisionEngine(worker)
+    engine.start()
+    try:
+        assert wait_for(lambda: studio.latest_people is not None and studio.latest_people.place is not None)
+        touched(15)
+        places = touched(60)
+        # In the mirror they are on the right, and the curtain on the left.
+        assert len(places) > 10 and places.min() > 0.4
+        assert studio.latest_mirror_rgb is None, "the picture of the room does not even leave the camera process"
+        assert engine.capture_camera_jpeg("drawn").startswith(b"\xff\xd8"), "whoever aims the camera sees everything"
+        studio.apply({"behind": "room"})
+        settings()
+        assert wait_for(lambda: touched(1) is not None and studio.latest_mirror_rgb is not None)
+        touched(15)
+        assert (touched(60) < 0.4).any(), "without the cutout nobody can tell a curtain from a person"
+        assert opened == [((WIDE, HIGH), True), ((320, 240), False)]
+    finally:
+        worker.running = False
+        engine.join(5)
+    assert not engine.is_alive()
+
+
+def test_simulated_players_have_a_hand_where_they_touch():
+    high, low = (vision.MotionBlob(x, y, 58, 240, 0, 0, 0) for x, y in ((300, 150), (900, 600)))
+    picture, mask = mirrored([high, low])
+    for blob in high, low:
+        assert mask[blob.y // 2, blob.x // 2] == 255 and picture[blob.y // 2, blob.x // 2].tolist() == list(SKIN)
+
+
+def test_simulated_players_are_cut_out_too(studio):
+    studio.apply({"view_mode": "mirror"})
+    simulation = SimulatedVision(studio, 2)
+    simulation.start()
+    assert wait_for(lambda: studio.latest_people is not None)
+    studio.running = False
+    simulation.join(2)
+    assert studio.latest_people.place and studio.latest_people.picture["edges"][..., 0].max() == 255
+    assert studio.latest_mirror_rgb.shape == (135, 240, 3)
+
+
+# -- the picture ----------------------------------------------------------------------------------
+def people_at(x, stamp=1.0, flip=False):
+    """Somebody in bright red in front of a bright green room."""
+    picture, mask = np.full((HIGH, WIDE, 3), (20, 230, 20), np.uint8), np.zeros((HIGH, WIDE), np.uint8)
+    figure(np.zeros_like(picture), mask, x, 350, 300)
+    picture[mask > 0] = (30, 30, 220)
+    people = SimulatedVision.cut_out(picture, mask, stamp)
+    people.flip = flip
+    return people, mask
+
+
+def draw(gfx, people, color=(40, 60, 140)):
+    gfx.ren.clear()
+    gfx.rect(0, 0, 1280, 720, color)
+    gfx.mirror(people, 0.4)
+    image = gfx.ren.screenshot()
+    gfx.ren.present()
+    return cv2.resize(image, (WIDE, HIGH), interpolation=cv2.INTER_AREA).astype(int)
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_the_scene_is_behind_the_players_and_their_room_is_not(gfx, flip):
+    people, mask = people_at(220, stamp=2.0 + flip, flip=flip)
+    image = draw(gfx, people)
+    if flip:
+        mask = mask[:, ::-1]
+    inside, outside = cv2.erode(mask, np.ones((9, 9))) > 0, cv2.dilate(mask, np.ones((41, 41))) == 0
+    assert (image[inside][:, 0] > 150).all() and (image[inside][:, 1:] < 100).all()
+    assert np.abs(image[outside] - (40, 60, 140)).max() < 12
+    assert (image[:, :, 1] - image[:, :, 0].clip(60) < 60).all(), "no green edge"
+    # The shadow falls on the scene, close to them.
+    close = (cv2.dilate(mask, np.ones((25, 25))) > 0) & (cv2.dilate(mask, np.ones((7, 7))) == 0)
+    assert image[close].sum(axis=1).min() < 0.85 * sum((40, 60, 140))
+
+
+def test_nobody_and_nothing_known_leave_the_scene_alone(gfx):
+    people, _ = people_at(220, stamp=9.0)
+    people.place = None
+    assert np.abs(draw(gfx, people) - (40, 60, 140)).max() < 4
+
+
+class Quiet:
+    enabled = music_on = True
+    volume = 1.0
+
+    def __getattr__(self, _name):
+        return lambda *_args, **_options: None
+
+
+class Mirror:
+    """The show in the mirror view, with a clock of its own."""
+
+    def __init__(self, gfx, studio, scene):
+        studio.apply({"view_mode": "mirror", "autoplay": False})
+        studio.open_scene(scene)
+        self.studio, self.show, self.gfx = studio, Show(studio, gfx, Quiet()), gfx
+        self.now, self.people, self.notes = self.show._started, None, []
+        note = self.show.messages._note
+        self.show.messages._note = lambda text, *rest: (self.notes.append(text), note(text, *rest))
+
+    def run(self, seconds):
+        """Whether it has said how to join in the meantime."""
+        self.notes.clear()
+        for _ in range(round(seconds * 30)):
+            self.now += 1 / 30
+            studio = self.studio
+            studio.latest_cam_ts = studio.last_tracking_ts = self.now
+            if self.people is not None:
+                self.people.stamp = self.now
+            studio.latest_people = self.people
+            self.show.frame(1 / 30, self.now)
+            self.gfx.ren.present()
+        return "Wave to join" in self.notes
+
+
+def test_the_room_is_only_there_if_an_operator_wants_it(gfx, studio):
+    mirror = Mirror(gfx, studio, "koi_pond")
+    mirror.people, _ = people_at(300)
+    mirror.run(1)
+    assert mirror.show.room.mirror is mirror.people
+    studio.latest_mirror_rgb = np.full((135, 240, 3), 200, np.uint8)
+    mirror.people.stamp -= GONE + 0.1
+    assert mirror.show._players(mirror.now) is None, "a camera that is gone leaves no picture behind"
+    studio.latest_people = None
+    assert mirror.show._players(mirror.now) is None, "and not the room either"
+    studio.apply({"behind": "room"})
+    assert mirror.show._players(mirror.now) is studio.latest_mirror_rgb
+
+
+def test_whoever_does_not_see_themselves_learns_how(gfx, studio):
+    mirror = Mirror(gfx, studio, "koi_pond")
+    mirror.people = People(np.zeros((), PICTURE), None, 0.0)
+    assert not mirror.run(UNSEEN - 0.5)
+    assert mirror.run(4)
+    mirror.run(5)
+    assert not mirror.run(10), "the room may just as well be empty"
+    assert mirror.run(4)
+    mirror.people, _ = people_at(300)
+    assert not mirror.run(5), "somebody is there"
+    # Without the engine nobody appears, however much they wave.
+    mirror.people = None
+    assert not mirror.run(8)
+    # A game that waits for players says it in its own words, and whoever wants no hints gets none.
+    mirror.people = People(np.zeros((), PICTURE), None, 0.0)
+    studio.open_scene("balloon_party")
+    mirror.run(1)
+    mirror.show.scene.phase = "wait"
+    assert not mirror.run(8)
+    studio.open_scene("koi_pond")
+    studio.apply({"minimal_hud": True})
+    assert not mirror.run(10)
+
+
+def test_an_operator_chooses_what_is_behind_the_players(studio):
+    assert studio.behind == "game", "without any step"
+    studio.apply({"behind": "room"})
+    assert studio.behind == "room"
+    studio.apply({"behind": "nothing"})
+    assert studio.behind == studio.status(admin=True)["behind"] == "room"
+    studio.cutout_problem = "no engine"
+    assert studio.status(admin=True)["cutout_problem"] == "no engine"

@@ -224,10 +224,11 @@ class VisionEngine(threading.Thread):
     def capture_camera_jpeg(self, cam_id: str) -> bytes:
         """Capture a live 320x240 JPEG preview from any connected camera (used by Setup Wizard)."""
         if cam_id == self.active_cam_id:
-            until = time.monotonic() + (0.4 if self.cutting else 0)
+            cap = self.cap if isinstance(self.cap, PlayerCamera) else None  # it only makes color pictures for somebody who wants them
+            until = time.monotonic() + (0.4 if cap else 0)
             while True:
-                if self.cutting:
-                    self.cap.wanted = time.monotonic()
+                if cap:
+                    cap.wanted = time.monotonic()
                 with self.state.lock:
                     frame = self.state.latest_cam_bgr if time.monotonic() - self.state.latest_cam_ts < 0.4 else None
                 if frame is not None:

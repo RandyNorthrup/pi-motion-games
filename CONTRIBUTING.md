@@ -22,6 +22,15 @@ CI runs the same. The tests draw every scene with the real renderer in a hidden 
 3. Put a 1280 × 720 backdrop into `assets/bg` and sprites into a sheet with [`scripts/build_art.py`](scripts/build_art.py).
 4. Run `python scripts/capture_cards.py <scene>` to take its picture for the controls.
 
+## Changing the cutout
+
+`motion_games/cutout.c` cuts the players out of their room. Nobody should need a compiler to play, so `motion_games/lib` holds it ready to run for the Raspberry Pi and for PCs. After every change build all of them again, on any computer. A test fails if you forget it.
+
+```bash
+pip install ziglang==0.17.1
+python scripts/build_cutout.py
+```
+
 ## Keeping 60 frames per second
 
 A Raspberry Pi 3 has about 16 ms for each frame, on one slow core and a small graphics chip.

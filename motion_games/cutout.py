@@ -86,6 +86,7 @@ def build():
     # First for exactly this processor, then for any of its kind.
     for special in (["-mcpu=native"] if platform.machine().startswith(("arm", "aarch64")) else ["-march=native"]), []:
         done = subprocess.run(command + special, capture_output=True, text=True, timeout=300, check=False)
+        fresh.with_suffix(".lib").unlink(missing_ok=True)  # Windows compilers add this for other programs
         if done.returncode == 0:
             try:
                 fresh.replace(library)

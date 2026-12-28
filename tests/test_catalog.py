@@ -79,8 +79,7 @@ def test_letters_cover_everything_that_scenes_say():
 
 def test_everything_needed_at_run_time_is_packaged():
     patterns = tomllib.loads((PACKAGE.parent / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"]["package-data"]["motion_games"]
-    files = [path.relative_to(PACKAGE).as_posix() for folder in ("assets", "web") for path in (PACKAGE / folder).rglob("*")
-             if path.is_file() and path.suffix not in (".py", ".pyc")]
+    files = [path.relative_to(PACKAGE).as_posix() for path in PACKAGE.rglob("*") if path.is_file() and path.suffix not in (".py", ".pyc")]
     assert not [file for file in files if not any(fnmatch(file, pattern) for pattern in patterns)]
     assert not [pattern for pattern in patterns if not any(fnmatch(file, pattern) for file in files)], "patterns without a file"
 

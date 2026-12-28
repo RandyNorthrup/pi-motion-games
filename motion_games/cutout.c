@@ -725,10 +725,11 @@ typedef struct {
     float opinion[256];
     uint8_t rgb[NET_N * 3], found[NET_N], part[N];
     uint8_t alive[N], near_life[N];         /* here, or close to here, is something that has moved like a person */
+    uint8_t woken[N];                       /* here is something that has begun to move at a thing, and still touches it */
     uint8_t news[N];                        /* here is something else than the room */
     int upset;                              /* in how many pictures in a row the room does not fit */
     int search, turn, lost;                 /* where it looks next, and how often in a row it has overlooked somebody */
-    int todo[N];
+    int todo[N], also[N];
 } Cut;
 
 ALWAYS float least(float a, float b) { return a < b ? a : b; }
@@ -804,20 +805,46 @@ static void connect(Cut *c, const float *evidence) {
     for (int i = 0; i < N; i++) part[i] = part[i] >> 2;
 }
 
+/* Something has begun to move right at a thing, in ``many`` places of ``todo``. Nobody has come there from elsewhere. So it
+ * may be somebody who has only sat very still so far, and now moves an arm. Then a part of the thing is gone, and the
+ * network sees nobody in its place. In this case it was no thing: forget that. Returns whether there still is one. */
+static int wake(Cut *c, int many, uint8_t *in) {
+    uint8_t seen[N] = {0};
+    int all = 0, gone = 0;
+    for (int next = -many; next < all; next++) {
+        const int i = next < 0 ? c->todo[next + many] : c->also[next];
+        for (int y = -W; y <= W; y += W) for (int x = -1; x <= 1; x++) {
+            const int k = i + y + x;
+            if (k >= 0 && k < N && !seen[k] && (c->empty.person[k] < 0.f || c->other.person[k] < 0.f)) { seen[k] = 1; c->also[all++] = k; }
+        }
+        if (next >= 0) gone += c->p[i] < .4f && (c->hit[i] == 0.f || (c->from_other[i] > 0.f ? c->other : c->empty).person[i] >= 0.f);
+    }
+    if (gone * 25 < all || !all) return all > 0;
+    for (int next = 0; next < all; next++) {
+        const int i = c->also[next];
+        for (int k = 0; k < 2; k++) {
+            const View v = k ? c->other : c->empty;
+            if (v.person[i] < 0.f) { v.person[i] = 1.f; v.seen[i] = 0.f; }
+        }
+        in[i] = 4;
+    }
+    return 0;
+}
+
 /* The network takes some things for people: a coat on a hook, a poster, a tree. But people move, at least a little. So
  * somebody new counts only after the first movement, and stays from then on, also without any further movement. A thing that
  * was there when the camera started and has not moved for a long time belongs to the room, also if somebody touches it later. */
 static void find_things(Cut *c) {
-    uint8_t at[N + 2 * W + 2] = {0}, *in = at + W + 1;
+    uint8_t at[N + 2 * W + 2] = {0}, *in = at + W + 1, woken[N] = {0};
     int all = 0;
     for (int i = 0; i < N; i++) { in[i] = (c->mask[i] > .5f) | (c->p[i] > .5f); all += c->still[i] < NOW; }
     for (int from = 0; from < N; from++) {
         if (in[from] != 1) continue;
-        int many = 1, moves = 0, moved = 0, first = 0, alive = 0;
+        int many = 1, moves = 0, moved = 0, first = 0, alive = 0, awake = 0;
         c->todo[0] = from; in[from] = 2;
         for (int next = 0; next < many; next++) {
             const int i = c->todo[next];
-            moves += c->still[i] < NOW; moved += c->still[i] < LONG; alive += c->alive[i];
+            moves += c->still[i] < NOW; moved += c->still[i] < LONG; alive += c->alive[i]; awake |= c->woken[i];
             first += (c->from_other[i] > 0.f ? c->other : c->empty).first[i] > 0.f;
             for (int y = -W; y <= W; y += W) for (int x = -1; x <= 1; x++) {
                 const int k = i + y + x;
@@ -827,6 +854,7 @@ static void find_things(Cut *c) {
         /* If the light goes on or off, something changes everywhere, not only here. */
         const int living = alive * 4 >= many || (moves * 20 > many && moves * (long)(N - many) > 3L * (all - moves) * many);
         for (int next = 0; next < many; next++) in[c->todo[next]] = living ? 4 : 2;
+        if (living && (awake || alive * 4 < many) && wake(c, many, in)) for (int next = 0; next < many; next++) woken[c->todo[next]] = 1;
         if (living || moved * 100 > many || first * 10 < many * 9) continue;
         for (int next = 0; next < many; next++) for (int y = -W; y <= W; y += W) for (int x = -1; x <= 1; x++) {
             const int k = c->todo[next] + y + x;
@@ -834,6 +862,7 @@ static void find_things(Cut *c) {
         }
     }
     for (int i = 0; i < N; i++) c->alive[i] = in[i] == 4;
+    memcpy(c->woken, woken, N);
     memset(c->near_life, 0, N);
     for (int r = 0; r < H; r++) for (int x = 0; x < W; x++) if (c->alive[r * W + x])
         for (int y = r > 2 ? r - 2 : 0; y < H && y <= r + 2; y++) memset(c->near_life + y * W + (x > 2 ? x - 2 : 0), 1, (size_t)(x > 2 ? (x < W - 2 ? 5 : W + 2 - x) : x + 3));
@@ -984,7 +1013,8 @@ static void compare(Cut *c) {
         a.y[i] = pick(turn, by2, ay2); a.cb[i] = pick(turn, bu2, au2); a.cr[i] = pick(turn, bv2, av2); a.person[i] = pick(turn, bp2, ap2); a.seen[i] = pick(turn, bs2, as2); a.first[i] = pick(turn, bf2, af2);
         b.y[i] = pick(turn, ay2, by2); b.cb[i] = pick(turn, au2, bu2); b.cr[i] = pick(turn, av2, bv2); b.person[i] = pick(turn, ap2, bp2); b.seen[i] = pick(turn, as2, bs2); b.first[i] = pick(turn, af2, bf2);
     }
-    if (c->upset == 3) for (int i = 0; i < N; i++) { a.seen[i] = b.seen[i] = 0.f; a.person[i] = b.person[i] = 1.f; }
+    /* What still looks the same may stay. Perhaps it was only somebody who has come in and whom the network has not recognized yet. */
+    if (c->upset == 3) for (int i = 0; i < N; i++) if (hit[i] == 0.f || from_other[i] > 0.f) { a.seen[i] = b.seen[i] = 0.f; a.person[i] = b.person[i] = 1.f; }
     if (c->pictures % LOOK == 0) find_things(c);
 }
 
@@ -1039,20 +1069,25 @@ static int crossed(const Cut *c, int x) {
 /* What the network has ``found``, 0 where it has not looked. There its last opinion stays, also if the part that it has seen
  * ends in the middle of somebody, or if it has seen the whole picture, in which it overlooks a lot. */
 static void adopt(Cut *c, const uint8_t *found) {
+    enum { TRIES = 6 };
     int first = 0, end = W;
     while (first < W && !found[first]) first++;
     while (end > first && !found[end - 1]) end--;
     const int cut = end - first == W || (first < end && ((first > 1 && crossed(c, first)) || (end < W - 1 && crossed(c, end))));
     int people = 0, again = 0;
     for (int r = 0; r < H; r++) for (int x = first; x < end; x++) {
+        const int i = r * W + x, was = c->mask[i] > .5f;
+        people += was; again += was & (found[i] > 128);
+    }
+    /* If somebody is gone at once, the network has probably overlooked them. It gets some more tries. */
+    if (!cut) c->lost = again * 2 < people ? c->lost + 1 : 0;
+    const int keep = cut || (c->lost > 0 && c->lost <= TRIES && !c->upset);
+    for (int r = 0; r < H; r++) for (int x = first; x < end; x++) {
         const int i = r * W + x;
         const float now = (found[i] - 1) * (1.f / 254);
-        const int was = c->mask[i] > .5f;
-        people += was; again += was & (now > .5f);
-        c->p[i] = cut ? most(now, c->p[i] * .9f) : now;
+        c->p[i] = keep ? most(now, c->p[i] * .9f) : now;
         if (now > .6f) c->recent[i] = PATIENCE + 1;
     }
-    if (!cut) c->lost = again * 2 < people ? c->lost + 1 : 0;
 }
 
 /* The network overlooks people who are small in what it sees, for example children, or players on both sides of a room. So
@@ -1122,6 +1157,7 @@ API void cut_forget(Cut *c) {
     for (int i = 0; i < N; i++) { c->empty.person[i] = c->other.person[i] = c->local[i] = 1.f; }
     memset(c->alive, 0, sizeof c->alive);
     memset(c->near_life, 0, sizeof c->near_life);
+    memset(c->woken, 0, sizeof c->woken);
     memset(c->news, 0, sizeof c->news);
     c->search = c->turn = c->lost = c->upset = 0;
     c->pictures = 0;

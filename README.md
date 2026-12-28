@@ -70,7 +70,9 @@ With two teams, players 1 and 3 are red, 2 and 4 are blue, and each team stays o
 | Wall or screen | Balloon Party, Whack-a-Mole, Fruit Splash, Bowling, Robot Boxing, Safari, Frosty Window, Coral Reef, Firefly Glade, Drum Stage, Planet Earth, Above the Clouds |
 | Both | World Explorer, Map Quest, Rainbow Piano, Light Trails, Galaxy Dance |
 
-The controls also offer a playlist that changes scenes by itself (on a floor it leaves out wall scenes unless you add them), opening hours, and a mirror view that shows the players in the picture.
+The controls also offer a playlist that changes scenes by itself (on a floor it leaves out wall scenes unless you add them), opening hours, and the mirror view.
+
+**Mirror view:** a camera at the screen looks at the players, and they stand in the middle of the game themselves, cut out of their room. Things in the game fly past in front of them, its light falls on them, and only what belongs to a person touches anything. Nobody sees the room. If you would rather have all of the camera picture over the game, choose *Behind the players: The room* in the controls. Three things to know: the camera has to stand still, whoever has not moved at all since it started appears with the first wave, and things that people wear or hold may be missing at the edges.
 
 ## What you need
 
@@ -128,6 +130,8 @@ flowchart LR
 
 The camera sees the players and the projected picture at the same time. [`engine/projection.py`](motion_games/engine/projection.py) therefore predicts what the camera should see of the current scene. The calibration has measured how each color looks to the camera and how much light arrives at each spot, and the camera keeps its exposure from then on. Whatever the prediction cannot explain is a person. Scenes receive the result as an *interaction field* ([`engine/field.py`](motion_games/engine/field.py)) and ask it for hundreds of objects at once who touches them and in which direction they are pushed. Fingers and controllers ([`hands.py`](motion_games/hands.py)) are added to the same field, so scenes hardly notice the difference.
 
+In the mirror view a small neural network finds the people in the picture of the camera ([`cutout.c`](motion_games/cutout.c)). It alone would lose fast hands and take a coat on a hook for a person. The camera stands still, though, so the program also learns what the empty room looks like, and joins both. The graphics chip then takes the edges from the large camera picture and puts the people into the scene ([`mirror.py`](motion_games/mirror.py)).
+
 ## Development
 
 The studio also runs on a Windows or Linux workstation with OpenGL ES 2:
@@ -142,4 +146,4 @@ The controls are then at <http://localhost:8080>. See [CONTRIBUTING.md](CONTRIBU
 
 ## License
 
-The code is under the [MIT license](LICENSE). See [docs/ARTWORK.md](docs/ARTWORK.md) for images, maps, sound and the font, and [SECURITY.md](SECURITY.md) for how the controls are protected.
+The code is under the [MIT license](LICENSE). See [docs/ARTWORK.md](docs/ARTWORK.md) for images, maps, sound, the font and the network that finds people, and [SECURITY.md](SECURITY.md) for how the controls are protected.

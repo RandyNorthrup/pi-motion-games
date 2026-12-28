@@ -25,6 +25,7 @@ from motion_games.audio import SoundEngine
 from motion_games.auth import AuthManager
 from motion_games.gfx import GfxEngine
 from motion_games.hands import Hands
+from motion_games.mirror import People
 from motion_games.navigation import Callout, WayOut
 from motion_games.network import Lookout
 from motion_games.overlays import ConnectCard, Messages
@@ -43,6 +44,7 @@ FADE_OUT, FADE_IN = 0.22, 0.45
 SETTLE = 0.35           # seconds without contacts after a scene change
 STALE = 0.18            # tracking results older than this do not count
 GONE = 0.6              # and pictures of the players older than this are no mirror any more
+UNSEEN = 3              # seconds without anybody in the mirror until it says how to get in
 CAMERA_LOST = 2.5
 CAMERA_START = 8        # seconds a camera may take after the start
 MENU = "menu"
@@ -121,7 +123,7 @@ class Show:
         self.connect, self.way_out, self.callout = ConnectCard(gfx), WayOut(gfx), Callout(gfx, sound)
         self.hands = gfx.hands = Hands(gfx)
         self.scene, self.curtain, self.quiet_until = None, 1.0, 0.0
-        self._started = self._field_ts = self._put_at = time.monotonic()
+        self._started = self._field_ts = self._put_at = self._mirrored_at = time.monotonic()
         self._handled = False  # whether somebody who plays by hand is in the field
         self._wants_out = False
 
@@ -300,6 +302,8 @@ class Show:
             room.blobs = [*studio.latest_blobs, *contacts] if fresh else contacts
             found = studio.latest_field if fresh else None
             room.mirror = self._players(now) if mirror else None
+            if not isinstance(room.mirror, People) or room.mirror.place is not None:
+                self._mirrored_at = now
             stamp = studio.last_tracking_ts
             room.view_mode, room.players = studio.view_mode, 2 if studio.play_mode == "2p" else 1
             room.mirror_alpha = studio.mirror_alpha / 100
@@ -325,6 +329,14 @@ class Show:
             return self.studio.latest_mirror_rgb
         people = self.studio.latest_people
         return people if people is not None and now - people.stamp < GONE else None
+
+    def _invites(self):
+        """Whether to say how to get into the mirror. It only shows who has moved since the camera started (see cutout.c), and somebody
+        who does not see themselves needs to know that. A game that waits for players says it anyway, and so does the screen saver."""
+        studio, room, scene = self.studio, self.room, self.scene
+        if studio.minimal_hud or studio.paused or studio.show_qr_overlay or self.way_out.asking or self.curtain > 0 or room.hands or room.problem:
+            return False
+        return (scene.category != "setup" or scene.id == MENU) and getattr(scene, "phase", "") != "wait" and not getattr(scene, "saving", 0)
 
     def _feel(self, present, found, now):
         """Put those who play by hand into the field, on top of what the camera has found."""
@@ -377,6 +389,8 @@ class Show:
         if studio.show_qr_overlay and room.ways is not None:
             self.connect.draw(room.ways, studio.first_password)
         self.messages.draw(now, studio.toast, "" if scene.category == "setup" else room.problem)
+        if self._invites():
+            self.messages.wave(now - self._mirrored_at - UNSEEN)
         return True
 
 

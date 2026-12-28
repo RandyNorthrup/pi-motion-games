@@ -105,6 +105,7 @@ class Messages:
     """Short notes for whoever operates the studio."""
 
     PROBLEM_SECONDS, PROBLEM_EVERY = 12.0, 300.0
+    WAVE_SECONDS, WAVE_EVERY = 8.0, 20.0
 
     def __init__(self, gfx):
         self.gfx = gfx
@@ -119,6 +120,12 @@ class Messages:
             self._problem, self._since = problem, now
         if problem and (now - self._since) % self.PROBLEM_EVERY < self.PROBLEM_SECONDS:
             self._note(problem, H - 44, (255, 150, 90), 1.0)
+
+    def wave(self, seconds):
+        """Nobody has been in the mirror for so many seconds. The line comes and goes, because the room may just as well be empty."""
+        since = seconds % self.WAVE_EVERY
+        if seconds > 0 and since < self.WAVE_SECONDS:
+            self._note("Wave to join", H - 44, WHITE, min(1.0, since * 3, (self.WAVE_SECONDS - since) * 3))
 
     def _note(self, text, y, color, alpha):
         width = min(W - 60, self.gfx.width(text, 28, edge=None) + 100)
