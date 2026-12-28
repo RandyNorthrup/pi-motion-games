@@ -330,6 +330,8 @@ def test_the_player_camera_shows_people_and_tells_where_they_are():
     assert view.stamp <= shown[-1]["stamp"] and shown[-1]["flip"]
     camera.wanted = time.monotonic()
     assert wait_for(lambda: camera.read()[1].picture is not None)
+    camera._framing.update = lambda _people, _now: Part(0.1, 0.2, 0.5)
+    assert wait_for(lambda: camera.read()[1].part == Part(0.4, 0.2, 0.5)) and shown[-1]["part"] == Part(0.1, 0.2, 0.5), "both mean the same place"
     camera.release()
     assert not camera.capture.open and not camera.isOpened()
     assert threading.active_count() == before
@@ -529,6 +531,37 @@ def test_the_scene_is_behind_the_players_and_their_room_is_not(gfx, flip):
     # The shadow falls on the scene, close to them.
     close = (cv2.dilate(mask, np.ones((25, 25))) > 0) & (cv2.dilate(mask, np.ones((7, 7))) == 0)
     assert image[close].sum(axis=1).min() < 0.85 * sum((40, 60, 140))
+    # A light line goes around them. It is as wide as two points here, wherever the edge is exactly.
+    lightest = cv2.dilate(image.min(axis=2).astype(np.uint8), np.ones((3, 3)))
+    edge = (mask > 0) & (cv2.erode(mask, np.ones((3, 3))) < 255)
+    assert np.percentile(lightest[edge], 20) > 130
+
+
+def test_a_fast_hand_has_the_color_of_the_person_and_not_of_the_wall(gfx):
+    """In the camera picture it is a thin veil, half hand and half wall."""
+    wall, red, mask = (20, 230, 20), np.array((30, 30, 220)), np.zeros((HIGH, WIDE), np.uint8)
+    figure(np.zeros((HIGH, WIDE, 3), np.uint8), mask, 220, 350, 300)
+    share = cv2.blur(mask.astype(np.float32) / 255, (25, 1))
+    picture = (wall * (1 - share[..., None]) + red * share[..., None]).astype(np.uint8)
+    people = SimulatedVision.cut_out(picture, (share * 255).astype(np.uint8), 60.0)
+    light, red_part, blue_part = cv2.cvtColor(np.full((1, 1, 3), wall, np.uint8), cv2.COLOR_BGR2YCrCb)[0, 0].tolist()
+    people.picture["room"][...] = light, blue_part, red_part, 255
+    veil = draw(gfx, people)[(share > 0.5) & (share < 0.75)]
+    assert np.median(veil[:, 0]) > 215 and np.median(veil[:, 1]) < 125
+
+
+def test_people_from_a_dim_room_get_the_whole_range_from_dark_to_bright(gfx):
+    film = Film()
+    for t in range(40):
+        film.show(waving(t), light=0.45)
+    black, factor, _ = film.engine.levels
+    assert factor > 1.3
+    people, mask = people_at(220, stamp=70.0)
+    people.picture["light"][...] = 90
+    people.picture["colors"][...] = 128
+    dim = draw(gfx, people)[mask > 250].mean()
+    people.levels, people.stamp = (black, factor, 1.0), 71.0
+    assert draw(gfx, people)[mask > 250].mean() > 1.2 * dim
 
 
 def test_the_next_people_take_the_place_of_the_last_ones_when_they_are_finished(gfx):
@@ -676,7 +709,7 @@ def test_the_display_stays_calm_with_what_the_engine_really_sees():
 def test_a_hand_touches_exactly_the_place_where_the_display_shows_it(studio, zoom):
     """The whole way from the camera picture to the field that the games ask, also while the picture is enlarged."""
     view = Views(studio, WHOLE if zoom == 1 else Part(0.2, 0.3, 1 / zoom))
-    away, near, hits = [], [], []
+    away, near, hits, felt = [], [], [], []
     for t in range(60):
         hand = 262 + 12 * np.sin(t / 2), 165 + 35 * np.cos(t / 2)  # within the reach of the arm
         field, blobs = view.show(200, 340, 230, hand)
@@ -688,11 +721,46 @@ def test_a_hand_touches_exactly_the_place_where_the_display_shows_it(studio, zoo
         assert len(rows), "the hand moves, so it touches"
         away.append(np.hypot(columns * 8 + 4 - x, rows * 8 + 4 - y).min())
         hits.append(float(field.hit(x, y, 40)) > 0.5)
+        felt.append((-35 * 7.5 * np.sin(t / 2) * 2 * zoom, field.flow[int(y // 8) - 3:int(y // 8) + 4, int(x // 8) - 3:int(x // 8) + 4, 1].mean()))
         if blobs:
             near.append(min(np.hypot(blob.x - x, blob.y - y) for blob in blobs))
     # The hand is as bright as the wall, and only its color tells them apart.
     assert np.median(away) < 8 and np.percentile(away, 85) < 25 and np.mean(hits) > 0.8
     assert len(near) > 30 and np.median(near) < 60 * zoom
+    really, seen = np.array(felt).T
+    assert (really * seen).sum() / (really**2).sum() > 0.25, "what it pushes moves with it, also where all is larger"
+
+
+def test_a_glimpse_at_the_border_or_somebody_who_crouches_moves_nothing():
+    stage = Stage()
+    part = stage.play(5, far)
+    left, high = int((part.left * WIDE) * SMALL_W / WIDE), int((part.top + part.size / 2) * SMALL_H)
+    for t in range(150):
+        mask = np.zeros((HIGH, WIDE), np.uint8)
+        figure(np.zeros((HIGH, WIDE, 3), np.uint8), mask, **far(t))
+        mask = small(mask)
+        if t % 25 == 0:
+            mask[high - 4:high + 4, max(0, left - 6):left + 40] = 255  # an arm that the engine sees in one picture only
+        stage.now += 1 / 15
+        assert stage.framing.update(mask, stage.now) == part
+    stage = Stage()
+    part = stage.play(5, lambda t: waving(t, tall=260, feet=340))
+    assert stage.play(8, lambda t: waving(t, tall=150, feet=340)) == part
+
+
+def test_there_is_room_for_the_arms_before_somebody_stretches_them():
+    stage, how = Stage(), {"feet": 300, "tall": 165}
+    assert stage.play(5, lambda _: {"x": 120, **how}, lambda _: {"x": 480, **how}).size < 0.9
+    begin = len(stage.parts)
+    stage.play(1, lambda _: {"x": 120, "hands": ((60, 168), None), **how}, lambda _: {"x": 480, "hands": (None, (540, 168)), **how})
+    assert max(stage.cut[begin:]) < 0.01
+
+
+def test_the_part_glides():
+    stage = Stage()
+    stage.play(5, far)
+    steps = [abs(a.left - b.left) + abs(a.top - b.top) + abs(a.size - b.size) for a, b in zip(stage.parts, stage.parts[1:], strict=False)]
+    assert sum(steps) > 0.4 and max(steps) < 0.25 * sum(steps)
 
 
 def test_nobody_and_nothing_known_leave_the_scene_alone(gfx):

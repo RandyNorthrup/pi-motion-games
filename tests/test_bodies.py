@@ -6,6 +6,7 @@ import pytest
 
 from motion_games.bodies import DOWN, ACROSS, Aside, Bodies, Slide
 from motion_games.cutout import HIGH, WIDE
+from motion_games.framing import Part
 from motion_games.mirror import People
 from motion_games.scenes import SCENES
 from motion_games.simulation import SimulatedVision, figure
@@ -40,6 +41,17 @@ def test_only_what_nobody_can_see_is_hidden():
     assert not bodies.hide(760, 400, 120) and not bodies.hide(640, 60, 100)
     assert bodies.hide([640, 100], [400, 400], [120, 120]).tolist() == [True, False]
     assert not Bodies().hide([640, 100], [400, 400], 100).any(), "nobody is there"
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_bodies_are_where_the_mirror_shows_them(flip):
+    picture, mask, part = np.full((HIGH, WIDE, 3), 200, np.uint8), np.zeros((HIGH, WIDE), np.uint8), Part(0.1, 0.3, 0.625)
+    figure(picture, mask, 200, 340, 230)
+    people = SimulatedVision.cut_out(picture, mask, 1.0)
+    people.flip, people.part = flip, part
+    bodies, x, y = Bodies(), (200 / WIDE - 0.1) / 0.625 * 1280, (190 / HIGH - 0.3) / 0.625 * 720
+    bodies.see(people)
+    assert (bodies.far(1280 - x if flip else x, y) < 0) and bodies.far(x if flip else 1280 - x, y) > 200
 
 
 def test_an_empty_picture_means_that_nobody_is_there():
@@ -110,6 +122,17 @@ def test_a_fish_swims_around_somebody():
         y += vy * DT
         aside.lead(DT, bodies, x, y, 120, speeds=(vx, vy))
         assert not bodies.hide(x, y, 120).any()
+    # One that swims straight at them turns away and keeps its distance.
+    x, y, vx, vy = np.array([[300.0], [420.0], [150.0], [0.0]])
+    for _ in range(300):
+        x += vx * DT
+        aside.lead(DT, bodies, x, y, 120, speeds=(vx, vy))
+    assert vx[0] < 15 and bodies.far(x, y)[0] > 25
+    # One that somebody comes close to makes room, although it does not swim itself.
+    x, y, vx, vy = np.array([[520.0], [420.0], [0.0], [0.0]])
+    for _ in range(60):
+        bodies.around(DT, x, y, vx, vy, 60)
+    assert x[0] < 505
 
 
 def test_whoever_steps_in_front_of_a_fish_sends_it_out():
@@ -134,6 +157,13 @@ def test_large_things_step_aside_but_not_for_a_hand():
     for _ in range(240):
         step.lead(DT, somebody(kept), 360, 380, 480, 310, 970)
     assert abs(step.x - 640) < 5 or abs(step.x - kept) > 200
+
+
+def test_the_clock_is_not_in_front_of_a_face(gfx):
+    scene, room = SCENES["balloon_party"](gfx, Quiet()), Room(view_mode="mirror", bodies=somebody(640, wide=240, top=0))
+    for _ in range(120):
+        scene.advance(DT, room)
+    assert room.bodies.cover(scene.top.x, 60, scene.banner, 110) < 0.1 and abs(scene.top.x - 640) < 400
 
 
 # -- the scenes -----------------------------------------------------------------------------------
