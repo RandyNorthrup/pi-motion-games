@@ -209,7 +209,7 @@ def test_a_new_picture_is_compared_only_once_the_camera_can_have_seen_it():
 
 
 def test_a_camera_is_what_its_maker_and_its_serial_number_say(tmp_path):
-    for name, serial in ("video0", "8D70"), ("video2", None), ("video4", ""):
+    for name, serial in ("video0", "INVENTED1"), ("video2", None), ("video4", ""):
         usb = tmp_path / "usb" / name
         (usb / "interface").mkdir(parents=True)
         for part, text in (("idVendor", "046d"), ("idProduct", "08e5"), ("serial", serial)):
@@ -219,7 +219,7 @@ def test_a_camera_is_what_its_maker_and_its_serial_number_say(tmp_path):
     for name in ("video0", "video2", "video4", "video9"):
         folder = tmp_path / "usb" / name if (tmp_path / "usb" / name).exists() else tmp_path / "nothing"
         names[name] = vision.usb_name(folder)
-    assert names == {"video0": "usb:046d:08e5:8D70", "video2": "", "video4": "", "video9": ""}
+    assert names == {"video0": "usb:046d:08e5:INVENTED1", "video2": "", "video4": "", "video9": ""}
 
 
 @pytest.mark.parametrize(("serials", "expected"), [
