@@ -44,7 +44,7 @@ class PlayerCamera:
         self.wanted = 0.0                 # when somebody has last asked for color pictures
         self.problem = ""                 # why nobody can be cut out
         self._open, self._news = True, threading.Condition()
-        self._until = time.monotonic() + WAKES  # when a camera without any picture counts as gone, or 0 after the first one
+        self._due = time.monotonic() + WAKES  # when the camera counts as gone if it has not sent another picture
         self._fresh = self._found = self._view = None  # what waits for the network, for the cut, and for ``read``
         self._free = [Decoder() for _ in range(5)]  # one unpacks, two wait, two are worked on
         self._cutout = None
@@ -58,9 +58,9 @@ class PlayerCamera:
         return self._open
 
     @property
-    def waking(self):
-        """Whether the first picture may still come."""
-        return self._open and time.monotonic() < self._until
+    def alive(self):
+        """Whether the next picture may still come, although ``read`` had nothing to give."""
+        return self._open and time.monotonic() < self._due
 
     def read(self):
         """The newest picture, once. Waits for it if necessary, but not until a camera has woken up."""
@@ -101,7 +101,8 @@ class PlayerCamera:
             ok, frame = self.capture.read()
             if not ok or frame is None:
                 return
-            stamp, self._until = time.monotonic(), 0
+            stamp = time.monotonic()
+            self._due = stamp + PATIENCE
             with self._news:
                 decoder = self._free.pop()
             planes = self._planes(frame, decoder)

@@ -372,15 +372,24 @@ def test_a_camera_that_goes_away_ends_the_player_camera():
 
 
 def test_a_camera_may_need_a_while_for_its_first_picture(monkeypatch):
-    film, begin = Film(), time.monotonic()
+    film, begin, ready = Film(), time.monotonic(), threading.Event()
     source = Camera(lambda t: film.picture()[0])
     read = source.read
     monkeypatch.setattr(source, "read", lambda: (time.sleep(max(0, begin + 2.5 - time.monotonic())), read())[1])
-    camera, _ = open_camera(source)
-    assert camera.read() == (False, None) and camera.waking, "whoever waits can do something else in between"
-    assert wait_for(lambda: camera.read()[0], 5) and not camera.waking
-    source.left = 0                          # somebody pulls the plug
-    assert wait_for(lambda: not camera.isOpened()) and not camera.waking
+
+    class Slow(Cutout):
+        def find(self, planes):
+            ready.wait(10)
+            return super().find(planes)
+
+    camera, _ = open_camera(source, engine=Slow)
+    assert camera.read() == (False, None) and camera.alive, "whoever waits can do something else in between"
+    assert camera.read() == (False, None) and camera.alive, "a picture has come, and is still worked on"
+    ready.set()
+    assert wait_for(lambda: camera.read()[0], 5)
+    monkeypatch.setattr(source, "read", lambda: (time.sleep(4), (True, None))[1])
+    assert wait_for(lambda: not camera.read()[0], 8)
+    assert camera.isOpened() and not camera.alive, "it has stopped without a word"
     camera.release()
     # Whoever does not want to wait any longer does not take the camera away from the one who still reads from it.
     begin = time.monotonic() + 1
