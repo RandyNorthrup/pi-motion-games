@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from ..engine.render import Texture
-from ..stage import GOLD, GREEN, HEART, TAU, WHITE, Flock, H, Scene, W, bounce, clamp, ease
+from ..stage import GOLD, GREEN, HEART, TAU, WHITE, Aside, Flock, H, Scene, W, bounce, clamp, ease
 
 
 class LeafScatter(Scene):
@@ -31,6 +31,7 @@ class LeafScatter(Scene):
         self.gust_in = 9.0
         self.friends = Flock(5, rng, speed=60)
         self.friends.kind = np.array([0, 1, 2, 2, 0])
+        self.aside = Aside(5)
         self.fright = np.zeros(5, np.float32)
         self.felt = self.felt_by_friends = None
 
@@ -53,7 +54,7 @@ class LeafScatter(Scene):
         at = np.flatnonzero(awake)
         if len(at):
             self._blow(dt, at, None if front is None else front[at])
-        self._hide(dt)
+        self._hide(dt, room.bodies)
 
     def _blow(self, dt, at, front):
         """Move the leaves ``at`` these places in the arrays. All others lie still."""
@@ -92,7 +93,7 @@ class LeafScatter(Scene):
         self.stir[at] = (z > 0) | (vz > 0) | (np.abs(vx) + np.abs(vy) > 1.5) | (np.abs(spin) > 0.0004)
         self.corners[at] = self.leaves.place(self.cell[at], x, y, size, angle)
 
-    def _hide(self, dt):
+    def _hide(self, dt, bodies):
         """The animals under the leaves."""
         pets = self.friends
         scared, px, py = self.felt_by_friends
@@ -103,6 +104,7 @@ class LeafScatter(Scene):
         wander = np.sin(self.age * 0.7 + pets.phase * 3) * 80
         pets.steer(dt, px * 4200 + np.cos(pets.heading + 1.57) * wander, py * 4200 + np.sin(pets.heading + 1.57) * wander,
                    top=np.where(run, 380, 26), low=np.where(run, 200, 0), drag=0.6)
+        self.aside.lead(dt, bodies, pets.x, pets.y, 120, speeds=(pets.vx, pets.vy))
         pets.phase += dt * np.where(run, 16, 3)
 
     def draw(self, room):
@@ -154,6 +156,7 @@ class Safari(Scene):
         self.bird_x, self.bird_y, self.bird_vy, self.bird_step = np.zeros((4, self.BIRDS))
         self.way, self.flight = 1, 3.0
         self.close = self.rush = np.zeros(n)
+        self.bodies, self.unseen, self.hurry = None, np.zeros(n), np.zeros(n, bool)
 
     @staticmethod
     def _ground(x, y):
@@ -178,9 +181,15 @@ class Safari(Scene):
             gaps = np.hypot(self.goal[:, 0] - x, (self.goal[:, 1] - y) * 2)
             gaps[i] = 1e9
             worth = min(float(gaps.min()), 260) + min(abs(x - self.x[i]), 200) - 0.25 * abs(x - W / 2)
+            worth -= 800 * self._behind(x, y, self.wide[i])
             if worth > best:
                 best, spot = worth, (x, y)
         return spot
+
+    def _behind(self, x, y, wide):
+        """Whether a player stands in front of an animal at a place on the ground."""
+        size = wide * self._size(y)
+        return self.bodies.hide(x, y - size * 0.3, size * 0.8)
 
     def _startle(self, i, away):
         """One animal bolts, and those of its kind follow."""
@@ -195,7 +204,7 @@ class Safari(Scene):
         self.sound.play(self.KINDS[kind][6])
 
     def update(self, dt, room):
-        f, size = room.field, self.wide * self._size(self.y)
+        f, size, self.bodies = room.field, self.wide * self._size(self.y), room.bodies
         body = self.y - size * self.feet
         if room.news:
             self.close = f.near(self.x, body)
@@ -220,7 +229,7 @@ class Safari(Scene):
             return
         for blob in room.blobs:
             x, y = self._ground(blob.x, blob.y + 50)
-            if blob.speed < 170 and all(math.hypot(t["x"] - x, t["y"] - y) > 130 for t in self.treats):
+            if blob.speed < 170 and not room.bodies.hide(x, y - 30, 90) and all(math.hypot(t["x"] - x, t["y"] - y) > 130 for t in self.treats):
                 self.treats.append({"x": x, "y": y, "high": max(0.0, y - blob.y), "fall": 0.0, "cell": 8 + int(self.rng.integers(4)), "guest": None, "left": 1.0})
                 self.offer = 1.1
                 self.sound.play("pop")
@@ -260,10 +269,14 @@ class Safari(Scene):
         far = np.hypot(way_x, way_y)
         guests = np.isin(np.arange(len(self.HERD)), [t["guest"] for t in self.treats if t["guest"] is not None])
         self.rest = np.where(far < 10, self.rest - dt, self.rest)
+        self.unseen = np.where(self._behind(self.x, self.y, self.wide), self.unseen + dt, 0)
+        self.hurry &= far > 10
+        for i in np.flatnonzero((self.unseen > 0.3) & ~self.hurry & ~guests & (self.fear <= 0)):
+            self.goal[i], self.hurry[i] = self._room(i, 420), True
         for i in np.flatnonzero((self.rest < 0) & ~guests & (self.fear <= 0)):
             self.goal[i] = self._room(i, 480)
             self.rest[i] = self.random(1.5, 6)
-        pace = self.pace * self._size(self.y) * np.where(self.fear > 0, 6.0, np.where(guests, 2.6, 1.0))
+        pace = self.pace * self._size(self.y) * np.where(self.fear > 0, 6.0, np.where(self.hurry, 4.0, np.where(guests, 2.6, 1.0)))
         go = np.minimum(1, pace * dt / np.maximum(far, 1e-3)) * (self.meal <= 0)
         self.x += way_x * go
         self.y += way_y * go
@@ -291,7 +304,8 @@ class Safari(Scene):
                 for i in np.flatnonzero(up):
                     self.fx.confetti(self.bird_x[i], self.bird_y[i], 5, 220, np.array([(255, 150, 180), (255, 190, 205)], np.float32))
         self.bird_vy *= max(0.0, 1 - 0.8 * dt)
-        self.bird_x += self.way * (150 - 0.5 * self.bird_vy) * dt
+        behind = room.bodies.here & (room.bodies.far(self.bird_x, self.bird_y) < 0)
+        self.bird_x += self.way * (150 - 0.5 * self.bird_vy) * np.where(behind, 2.4, 1) * dt
         self.bird_y += self.bird_vy * dt
         self.bird_step += (5.5 - 0.03 * self.bird_vy) * dt
 
@@ -348,6 +362,7 @@ class FlowerGarden(Scene):
         self.kind = rng.integers(0, 3, 12)
         self.goal = rng.integers(0, n, 12)
         self.rest = np.zeros(12, np.float32)
+        self.aside = Aside(12)
         self.party = 0.0
         self.chime = 0.0
         # A full garden is too much to draw in every frame. Grown flowers are therefore painted onto the lawn,
@@ -391,10 +406,12 @@ class FlowerGarden(Scene):
                 self.fx.confetti(x, 200, 40)
             self.fx.word("Full bloom!", W / 2, H / 2, GOLD, 96, 2.4)
         self.waited += dt
-        self._fly(dt, f, alive)
+        self._fly(dt, f, alive, room.bodies)
 
-    def _fly(self, dt, f, alive):
+    def _fly(self, dt, f, alive, bodies):
         b, rng = self.flies, self.rng
+        if bodies.here:  # no butterfly visits a flower that nobody can see
+            alive = alive & (bodies.far(self.x, self.y) > 30)
         lost = ~alive[self.goal]
         if lost.any() and alive.any():
             self.goal[lost] = rng.choice(np.flatnonzero(alive), np.count_nonzero(lost))
@@ -415,6 +432,7 @@ class FlowerGarden(Scene):
         ay = dy * pull + py * scared * 5000 + np.sin(self.age * 1.1 + b.phase * 2) * 120 + b.vx * flutter * 1.8
         top = np.where(landed, 0.1, np.where(scared > 0.2, 420, np.clip(d * 2.2, 14, 150)))
         b.steer(dt, ax, ay, top=top, low=0)
+        self.aside.lead(dt, bodies, b.x, b.y, 92, speeds=(b.vx, b.vy))
         b.phase += dt * 0.02
         self.beat = np.where(landed, 0.5 + 0.5 * np.sin(self.age * 2.2 + b.phase * 5), 0.5 + 0.5 * np.sin(self.age * 21 + b.phase * 9))
         self.up = np.where(landed, 0, 26)
@@ -468,8 +486,7 @@ class FlowerGarden(Scene):
         x, y = self.net
         dx, dy = self._wind(x, y)
         self.ren.mesh(self.lawns[0].tex, np.stack((x + dx, y + dy), 1)[self.net_at], self.net_uv)
-        if room.mirror is not None:
-            self.gfx.mirror(room.mirror, room.mirror_alpha)
+        self.mirror(room)
         at = np.flatnonzero((self.age_of >= 0) & ~self.painted)
         if len(at):
             self._plant(at, bounce(self.age_of[at], 0.7) * ease(self.life[at] / self.WITHER), wind=True)
@@ -530,6 +547,7 @@ class CrabBeach(Scene):
         self.print_next, self.print_wait = 0, 0.0
         self.edge = self.wet = 0.25
         self.home = 0
+        self.aside, self.behind, self.shown = Aside(9), Aside(5), Aside(9)
         self.felt = self.helped = self.kept_shells = self.kept_prints = None
         self.kept_at = 0.0
 
@@ -550,6 +568,7 @@ class CrabBeach(Scene):
         aside = np.sign(np.sin(self.age * 0.35 + crabs.phase * 5))
         crabs.steer(dt, px * 7000 + aside * 90 + sx * 300, py * 5200 + sy * 300 + np.maximum(0, shore + 60 - crabs.y) * 12,
                     top=np.where(run, 520, 46), low=np.where(run, 260, 6), turn=14, drag=1.0)
+        self.aside.lead(dt, room.bodies, crabs.x, crabs.y, 118, speeds=(crabs.vx, crabs.vy), area=(70, shore + 40, W - 70, H - 60))
         crabs.y = np.maximum(crabs.y, shore - 20)
         crabs.phase += dt * np.hypot(crabs.vx, crabs.vy) * 0.11
         hit = f.hit(crabs.x, crabs.y, 30) > 0.6 if room.news else np.zeros(9, bool)
@@ -557,9 +576,11 @@ class CrabBeach(Scene):
             i = np.flatnonzero(hit)[0]
             self.fx.word("Snap!", crabs.x[i], crabs.y[i] - 50, (255, 140, 90), 46)
             self.sound.play("clack")
-        self._turtles(dt, shore)
+        self._turtles(dt, shore, room.bodies)
         self._steps(dt, f, shore)
         shells = self.shells
+        if self.shown.lead(dt, room.bodies, shells[:, 0], shells[:, 1], 64, area=(80, 400, W - 80, 670)).any():
+            self.kept_shells = None
         if shells[:, 4].min() < 1:
             shells[:, 4] = np.minimum(1, shells[:, 4] + dt * 0.8)
             self.kept_shells = None
@@ -570,12 +591,13 @@ class CrabBeach(Scene):
             self.sound.play_chime(int(shell[3]) - 6)
             shells[i] = rng.uniform(80, W - 80), rng.uniform(400, 670), rng.uniform(0, TAU), rng.integers(8, 12), -1.5
 
-    def _turtles(self, dt, shore):
+    def _turtles(self, dt, shore, bodies):
         t, rng = self.turtles, self.rng
         t.vx = np.sin(self.age * 0.8 + t.phase * 4) * 16
         t.vy = np.where(t.y < shore, -90, np.where(self.helped, -74, -34)) * (0.7 + 0.3 * np.sin(self.age * 5 + t.phase * 3))
         t.x += t.vx * dt
         t.y += t.vy * dt
+        self.behind.lead(dt, bodies, t.x, t.y, 88, speeds=(t.vx, t.vy), only=(t.y < H) & (t.y > shore - 100))
         t.heading = np.arctan2(t.vy, t.vx)
         for i in np.flatnonzero(t.y < shore - 130):
             self.home += 1
@@ -604,8 +626,7 @@ class CrabBeach(Scene):
         cut = min(1.0, max(self.edge, self.wet) + bumps.max() + 0.03)  # sand further down never gets wet
         self.ren.fullscreen(self.shader, self.bg, self.noise, self.line, rows=(0.0, cut), u_time=t % 1000, u_edge=self.edge, u_wet=self.wet)
         self.ren.backdrop(self.bg, rows=(cut, 1.0))
-        if room.mirror is not None:
-            self.gfx.mirror(room.mirror, room.mirror_alpha)
+        self.mirror(room)
         # Prints fade slowly and shells just lie there, so most frames repeat them.
         if self.kept_prints is None or self.age - self.kept_at > 0.1:
             self.kept_prints, self.kept_at = self.ren.keep(self._draw_prints), self.age
@@ -654,6 +675,7 @@ class ThinIce(Scene):
         self.animals = self.gfx.sheet("arctic")
         self.swim = Flock(11, self.rng, speed=120, margin=60)
         self.kind = np.array([0, 0, 0, 2, 2, 1, 1, 1, 1, 1, 1])
+        self.aside = Aside(11)
         self._shatter()
 
     def _shatter(self):
@@ -733,6 +755,7 @@ class ThinIce(Scene):
             ax, ay = ax + (x[goal] - s.x) * 1.4, ay + (y[goal] - s.y) * 1.4
         sx, sy, _ = s.spread(110)
         s.steer(dt, ax + sx * 260, ay + sy * 260, top=np.array([190, 120, 160])[self.kind], turn=4)
+        self.aside.lead(dt, room.bodies, s.x, s.y, 120, speeds=(s.vx, s.vy))
         s.phase += dt * 0.05
 
     def draw(self, room):
@@ -851,8 +874,7 @@ class FrostyWindow(Scene):
         seen = np.flatnonzero(clear > 0.5)
         self.ren.points(self.gfx.glow, x[seen], y[seen], 8 + 15 * near[seen],
                         alpha=(0.4 + 0.55 * near[seen]) * np.minimum(1, clear[seen] * 4 - 2), additive=0.0)
-        if room.mirror is not None:
-            self.gfx.mirror(room.mirror, room.mirror_alpha * 0.5)
+        self.mirror(room, 0.5)
 
 
 _WATER = """
@@ -927,6 +949,7 @@ class KoiPond(Scene):
         self.pad_size = np.array([170, 150, 120, 130, 180, 170, 120, 110, 120, 80, 130, 44])
         self.pad_angle = rng.uniform(0, TAU, n)
         self.rain = 2.0
+        self.aside, self.drift = Aside(11), Aside(n)
 
     def update(self, dt, room):
         f, k = room.field, self.koi
@@ -957,12 +980,14 @@ class KoiPond(Scene):
             self.water.drop(k.x[i], k.y[i], 0.8)
             self.sound.play("plop")
         pace = k.steer(dt, ax, ay, top=np.where(run, 430, 96), low=36, turn=4.5)
+        self.aside.lead(dt, room.bodies, k.x, k.y, self.size, speeds=(k.vx, k.vy))
         k.phase += dt * (0.8 + pace * 0.012)
         px, py = f.push(self.px, self.py)
         self.pv = self.pv * (1 - 0.8 * dt) + (px * 900 + np.sin(self.age * 0.2 + self.pad_angle) * 3) * dt
         self.pw = self.pw * (1 - 0.8 * dt) + (py * 900 + np.cos(self.age * 0.17 + self.pad_angle) * 3) * dt
         self.px = np.clip(self.px + self.pv * dt, 20, W - 20)
         self.py = np.clip(self.py + self.pw * dt, 20, H - 20)
+        self.drift.lead(dt, room.bodies, self.px, self.py, self.pad_size, speeds=(self.pv, self.pw), gap=0.25)
         self.pad_angle += self.pv * dt * 0.004
 
     def draw(self, room):
@@ -975,8 +1000,7 @@ class KoiPond(Scene):
         ren.draw_to(None)
         self.water.draw(self.age)
         self.pads.draw(self.pad, self.px, self.py, self.pad_size, angle=self.pad_angle)
-        if room.mirror is not None:
-            self.gfx.mirror(room.mirror, room.mirror_alpha)
+        self.mirror(room)
 
 
 _REEF = """
@@ -1013,6 +1037,7 @@ class CoralReef(Scene):
         self.bubbles = np.zeros((4, 60), np.float32)
         self.next = 0
         self.order = np.argsort(self.depth)
+        self.aside = Aside(n)
 
     def _bubble(self, x, y):
         self.bubbles[:, self.next] = x + self.rng.uniform(-24, 24), y, self.rng.uniform(12, 44), self.rng.uniform(0, TAU)
@@ -1042,6 +1067,7 @@ class CoralReef(Scene):
         run = fast > 0.12
         slow = np.array([55, 105, 125])[self.kind]
         pace = s.steer(dt, ax, ay, top=np.where(run, slow * 4, slow), low=slow * 0.35, turn=6)
+        self.aside.lead(dt, room.bodies, s.x, s.y, self.size, speeds=(s.vx, s.vy))
         s.phase += dt * (0.6 + pace * 0.012)
         want = np.where(s.vx > 0, 1.0, -1.0)
         self.face += np.clip(want - self.face, -5 * dt, 5 * dt)
@@ -1058,8 +1084,7 @@ class CoralReef(Scene):
 
     def draw(self, room):
         self.ren.fullscreen(self.shader, self.bg, self.noise, u_time=self.age % 1000)
-        if room.mirror is not None:
-            self.gfx.mirror(room.mirror, room.mirror_alpha)
+        self.mirror(room)
         s, o = self.school, self.order
         slope = np.clip(np.arctan2(s.vy, np.abs(s.vx) + 30), -0.6, 0.6) * np.sign(self.face)
         # A turning fish narrows and then shows its other side.
@@ -1111,6 +1136,7 @@ class FireflyGlade(Scene):
             ay += dy / d * (d - orbit) * 3 + dx / d * 190
         run = fast > 0.12
         s.steer(dt, ax, ay, top=np.where(run, 520, np.where(held, 190, 95)), low=8, drag=0.8)
+        room.bodies.around(dt, s.x, s.y, s.vx, s.vy, 14)  # their light surrounds whoever they trust
         self.calm += (held - self.calm) * min(1, 2 * dt)
         self.trail_in -= dt
         if self.trail_in < 0:

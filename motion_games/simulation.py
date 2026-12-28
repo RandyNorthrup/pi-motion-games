@@ -147,6 +147,7 @@ class SimulatedVision(threading.Thread):
         paper["colors"][...] = np.dstack((blue, red))
         small = cv2.resize(mask, (SMALL_W, SMALL_H), interpolation=cv2.INTER_AREA)
         paper["edges"][...] = np.dstack((small, np.full_like(small, 128), np.zeros_like(small), cv2.blur(small, (7, 7))))
+        paper["detail"][...] = 128
         x, y, w, h = cv2.boundingRect(small)
         place = (x / SMALL_W, y / SMALL_H, (x + w) / SMALL_W, (y + h) / SMALL_H) if w else None
         return People(paper, place, now, flip=False)

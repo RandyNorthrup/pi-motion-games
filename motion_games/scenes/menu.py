@@ -33,7 +33,7 @@ class Menu(Scene):
     description = "The menu on the picture. Stand on a game or touch it for a moment, and it starts."
     accent = (255, 209, 72)
     music = "calm"
-    floats = gentle = True
+    floats = gentle = over_players = True
 
     def build(self):
         from . import SCENES  # it lists this scene as well
@@ -191,8 +191,7 @@ class Menu(Scene):
 
     def _draw_menu(self, room):
         self.ren.backdrop(self.sky, (0.62, 0.55, 0.85))
-        if room.mirror is not None:
-            self.gfx.mirror(room.mirror, room.mirror_alpha)
+        self.mirror(room)
         self._heading(room)
         touch = room.touch and not room.problem
         if self.game is None:

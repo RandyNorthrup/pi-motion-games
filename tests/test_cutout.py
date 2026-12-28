@@ -11,9 +11,11 @@ import pytest
 
 from motion_games import cutout, vision
 from motion_games.app import GONE, UNSEEN, Show
-from motion_games.cutout import HIGH, NOT_LOOKED, PICTURE, SMALL_H, SMALL_W, SOMEBODY, WIDE, Cutout, CutoutError, Decoder, fit, split
+from motion_games.cutout import HIGH, PICTURE, SMALL_H, SMALL_W, SOMEBODY, WIDE, Cutout, CutoutError, Decoder, fit, split
+from motion_games.engine.field import Field
+from motion_games.framing import CLOSEST, WHOLE, Framing, Part
 from motion_games.mirror import People
-from motion_games.player_camera import PlayerCamera
+from motion_games.player_camera import PlayerCamera, View
 from motion_games.simulation import CLOTHES, SKIN, SimulatedVision, figure, living_room, mirrored
 from motion_games.vision_worker import SETTINGS, VisionProcess, _WorkerState
 
@@ -190,7 +192,8 @@ def test_people_are_whole_and_nothing_of_the_room_is():
     left, top, right, bottom = film.place
     assert 0.2 < left < 0.35 < 0.55 < right < 0.65 and top < 0.2 and bottom > 0.93
     edges = film.paper["edges"][..., 0]
-    assert (edges[film.engine.people > 250] > 127).all() and not edges[:, 100:].any(), "the display gets the same people"
+    above = film.engine.people[:42] > 250       # the gap between the legs is cut out only on the display
+    assert (edges[:42][above] > 127).all() and not edges[:, 100:].any(), "the display gets the same people"
     # Somebody who stands perfectly still from now on is still somebody.
     assert film.hold(LONG + 100, waving(89)) > 0.95
     # They leave.
@@ -215,47 +218,13 @@ def test_light_and_a_bumped_camera_do_not_bring_back_the_room():
     assert max(room for _, room in bumped[10:]) < 20 and min(share for share, _ in bumped[10:]) > 0.9
 
 
-def leave_out(film):
-    """From now on the network only looks at every second picture, as on a slow computer."""
-    engine, look, turn = film.engine, film.engine.look, iter(range(10**6))
-
-    def every_second(planes, paper):
-        if next(turn) % 2 == 0:
-            return look(planes, paper)
-        part = engine._part
-        place = look(planes, paper, NOT_LOOKED)
-        assert engine._part == part, "otherwise it would always leave out the same player"
-        return place
-
-    engine.look = every_second
-
-
-@pytest.mark.parametrize("every", [1, 2])
-def test_two_small_players_far_apart_are_both_there(every):
+def test_two_small_players_far_apart_are_both_there():
     film = Film()
-    if every == 2:
-        leave_out(film)
     for _ in range(20):
         film.show()
     how = {"tall": 210, "feet": 310}
     together = [film.show(waving(t, x=min(130, 6 * t - 60), **how), waving(t + 9, x=max(530, 700 - 6 * t), clothes=CLOTHES[1], **how)) for t in range(140)]
     assert np.mean([share for share, _ in together[60:]]) > 0.9 and min(share for share, _ in together[60:]) > 0.8
-
-
-def test_a_network_that_leaves_out_pictures_still_shows_people_whole():
-    """On a slow computer it only looks at every second one. Somebody who comes in fast drags a piece of the room along, not for long."""
-    film = Film()
-    leave_out(film)
-    for _ in range(20):
-        film.show()
-    seen = [film.show(waving(t, x=min(300, -60 + 12 * t))) for t in range(90)]
-    assert min(share for share, _ in seen[45:]) > 0.9
-    assert max(room for _, room in seen) < 0.06 * SMALL_W * SMALL_H and max(room for _, room in seen[45:]) < 20
-    different = []
-    for t in range(90, 96):
-        film.show(waving(t, x=300 + 25 * (t - 89)))
-        different.append(film.engine.people.copy())
-    assert all((one != two).any() for one, two in zip(different, different[1:], strict=False)), "each picture has a mask of its own"
 
 
 def test_a_thing_that_looks_like_a_person_belongs_to_the_room():
@@ -331,35 +300,6 @@ def test_the_player_camera_shows_people_and_tells_where_they_are():
     assert not camera.capture.open and not camera.isOpened()
     assert threading.active_count() == before
     assert camera.read() == (False, None)
-
-
-def test_the_network_may_leave_out_every_second_picture(monkeypatch):
-    monkeypatch.setattr(PlayerCamera, "every", 2)
-    cut, looks, late = [], [0], [False]
-
-    class Engine(Cutout):
-        def find(self, planes):
-            looks[0] += 1
-            return super().find(planes)
-
-        def look(self, planes, out, found=None):
-            cut.append(found is NOT_LOOKED)
-            goal, deadline = looks[0] + 2, time.monotonic() + 5
-            while late[0] and looks[0] < goal and time.monotonic() < deadline:
-                time.sleep(0.001)  # so slow that the network has seen the next picture, and has left out the one after it
-            return super().look(planes, out, found)
-
-    film = Film()
-    camera, shown = open_camera(Camera(lambda t: film.picture(waving(t, x=200))[0]), engine=Engine)
-    assert wait_for(lambda: len(cut) > 40 and shown[-1]["place"])
-    assert any(cut) and cut.count(False) >= cut.count(True) - 1
-    late[0] = True
-    begin = len(cut) + 2
-    assert wait_for(lambda: len(cut) > begin + 12)
-    late[0] = False
-    waited = cut[begin:begin + 12]
-    camera.release()
-    assert not any(waited), "if the cut is late, it gets the pictures that the network has seen"
 
 
 def test_a_camera_that_goes_away_ends_the_player_camera():
@@ -531,10 +471,12 @@ def people_at(x, stamp=1.0, flip=False):
     return people, mask
 
 
-def draw(gfx, people, color=(40, 60, 140)):
+def draw(gfx, people, color=(40, 60, 140), alone=True):
+    if alone:  # nobody was there before
+        gfx.mirror(People(people.picture, None, 0.0), 1.0)
     gfx.ren.clear()
     gfx.rect(0, 0, 1280, 720, color)
-    gfx.mirror(people, 0.4)
+    gfx.mirror(people, 1.0)
     image = gfx.ren.screenshot()
     gfx.ren.present()
     return cv2.resize(image, (WIDE, HIGH), interpolation=cv2.INTER_AREA).astype(int)
@@ -553,6 +495,170 @@ def test_the_scene_is_behind_the_players_and_their_room_is_not(gfx, flip):
     # The shadow falls on the scene, close to them.
     close = (cv2.dilate(mask, np.ones((25, 25))) > 0) & (cv2.dilate(mask, np.ones((7, 7))) == 0)
     assert image[close].sum(axis=1).min() < 0.85 * sum((40, 60, 140))
+
+
+def test_the_next_people_take_the_place_of_the_last_ones_when_they_are_finished(gfx):
+    (first, _), (second, _) = people_at(160, stamp=20.0), people_at(480, stamp=21.0)
+
+    def reds(people, **how):
+        red = draw(gfx, people, **how)[..., 0] > 150
+        return int(red[:, :WIDE // 2].sum()), int(red[:, WIDE // 2:].sum())
+
+    left, nothing = reds(first)
+    assert left > 9000 and nothing < 50
+    left, nothing = reds(second, alone=False)
+    assert left > 9000 and nothing < 50, "half of the work is done, and nobody sees that"
+    nothing, right = reds(second, alone=False)
+    assert right > 9000 and nothing < 50
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_a_hand_touches_what_it_covers_on_the_display(gfx, flip):
+    """The display and the tracking show the same part of the camera picture at the same place."""
+    people, mask = people_at(220, stamp=30.0 + flip, flip=flip)
+    people.part = Part(0.12, 0.31, 0.625)
+    shown = draw(gfx, people)[..., 0] > 150
+    part, seen = (people.part.mirrored(), mask[:, ::-1].copy()) if flip else (people.part, mask)
+    # The small picture that the tracking uses, in the size of the camera picture.
+    touched = cv2.resize(part.cut(cv2.resize(seen, (160, 90), interpolation=cv2.INTER_AREA), 160, 90), (WIDE, HIGH)) > 127
+    assert shown.sum() > 2 * (mask > 0).sum() * 0.9, "they are larger"
+    assert (shown & touched).sum() > 0.93 * (shown | touched).sum()
+
+
+# -- the part of the camera picture that the display shows ----------------------------------------------------
+class Stage:
+    """Players in front of a camera, 15 pictures a second, and the part of them that the display shows."""
+
+    def __init__(self):
+        self.framing, self.now, self.parts, self.cut = Framing(), 0.0, [], []
+
+    def play(self, seconds, *players):
+        """``players`` are functions of the time that say where somebody is. Returns the last part."""
+        for _ in range(round(seconds * 15)):
+            self.now += 1 / 15
+            mask = np.zeros((HIGH, WIDE), np.uint8)
+            for player in players:
+                figure(np.zeros((HIGH, WIDE, 3), np.uint8), mask, **player(self.now * 30))
+            part = self.framing.update(small(mask), self.now)
+            self.parts.append(part)
+            self.cut.append(1 - np.count_nonzero(part.cut(mask, WIDE, HIGH)) * part.size**2 / max(1, np.count_nonzero(mask)))
+        return part
+
+
+class Views:
+    """The tracking of the mirror view, picture by picture, without a camera and without a clock."""
+
+    def __init__(self, studio, part):
+        studio.apply({"view_mode": "mirror"})
+        self.studio, self.part, self.now, self.field = studio, part, 100.0, Field()
+        self.next, self.done, self.view = threading.Semaphore(0), threading.Semaphore(0), None
+        self.alive, self.wanted, self.problem, self.first = True, 0.0, "", True
+        engine = vision.VisionEngine(studio)
+
+        def open_camera(camera, exposure, cutting, _flip):
+            engine.active_cam_id, engine.active_exposure, engine.cutting = camera, exposure, cutting
+            return self
+
+        engine._open = open_camera
+        studio.running = True
+        threading.Thread(target=engine.run, daemon=True).start()
+
+    def isOpened(self):  # noqa: N802
+        return True
+
+    def release(self):
+        pass
+
+    def read(self):
+        if not self.first:
+            self.done.release()
+        self.first = False
+        self.next.acquire()
+        return True, self.view
+
+    def show(self, x, feet, tall, hand):
+        """Somebody holds a hand there. Returns what the games feel."""
+        picture, mask = living_room().copy(), np.zeros((HIGH, WIDE), np.uint8)
+        figure(picture, mask, x, feet, tall, (None, hand))
+        self.now += 1 / 15
+        gray = cv2.resize(cv2.cvtColor(picture, cv2.COLOR_BGR2GRAY), (160, 90), interpolation=cv2.INTER_LINEAR)
+        self.view = View(self.now, cv2.flip(gray, 1), cv2.flip(small(mask), 1), self.part.mirrored())
+        self.next.release()
+        assert self.done.acquire(timeout=20)
+        self.field.update(self.studio.latest_mask, self.studio.latest_flow, 1 / 15)
+        return self.field, self.studio.latest_blobs
+
+    def on_the_display(self, x, y):
+        """Where the display shows a point of the camera picture (see ``Mirror.draw``)."""
+        part = self.part.mirrored()
+        return (1 - x / WIDE - part.left) / part.size * 1280, (y / HIGH - part.top) / part.size * 720
+
+
+def far(t, x=300, **more):
+    return waving(t, x=x, tall=165, feet=300, **more)
+
+
+def test_players_fill_the_display_and_it_stays_calm_while_they_dance():
+    stage = Stage()
+    part = stage.play(4, far)
+    assert part.size == pytest.approx(1 / CLOSEST, abs=0.02), "somebody far away is shown as large as the camera picture allows"
+    settled = len(stage.parts)
+    stage.play(20, far)
+    ways = [abs(a.left - b.left) + abs(a.top - b.top) + abs(a.size - b.size) for a, b in zip(stage.parts[settled:], stage.parts[settled + 1:], strict=False)]
+    assert sum(ways) < 0.15 and max(stage.cut[settled:]) < 0.02
+    assert stage.play(12, lambda t: waving(t, tall=330)) == WHOLE, "whoever is close already fills it"
+
+
+def test_the_part_makes_room_for_whoever_comes_or_walks_away():
+    stage = Stage()
+    stage.play(4, far)
+    begin = len(stage.parts)
+    stage.play(4, lambda t: far(t, x=300 + min(240, (t - 120) * 2)))
+    assert max(stage.cut[begin:]) < 0.12 and stage.cut[-1] < 0.02, "it follows a step aside"
+    stage = Stage()
+    stage.play(4, far)
+    stage.play(4, far, lambda t: far(t, x=560))
+    assert stage.cut[-1] < 0.02, "both are there"
+    stage.play(10, far)
+    assert stage.parts[-1].size == pytest.approx(1 / CLOSEST, abs=0.05), "and closer again"
+    assert stage.play(10) == WHOLE
+
+
+def test_the_display_stays_calm_with_what_the_engine_really_sees():
+    """Its masks tremble and lose a hand now and then. That must not move the picture, or everybody gets dizzy."""
+    film, framing, now, parts = Film(), Framing(), 0.0, []
+    for t in range(16 * 15):
+        dancer = far(2 * t + 8, x=300 + 25 * np.sin(t / 11), hands=((230 + 30 * np.sin(t / 3), 190 - 50 * np.cos(t / 4)), None)) if t > 15 else None
+        film.show(*filter(None, (dancer,)))
+        now += 1 / 15
+        parts.append(framing.update(film.engine.people, now))
+    settled = parts[7 * 15:]
+    assert settled[-1].size < 0.75, "somebody that far away is enlarged"
+    steps = [max(abs(a.left - b.left), abs(a.top - b.top), abs(a.size - b.size)) for a, b in zip(settled, settled[1:], strict=False)]
+    assert max(steps) < 0.02 and np.count_nonzero(steps) < 0.25 * len(steps), "it stands still nearly all the time"
+
+
+@pytest.mark.parametrize("zoom", [1.0, 1.6])
+def test_a_hand_touches_exactly_the_place_where_the_display_shows_it(studio, zoom):
+    """The whole way from the camera picture to the field that the games ask, also while the picture is enlarged."""
+    view = Views(studio, WHOLE if zoom == 1 else Part(0.2, 0.3, 1 / zoom))
+    away, near, hits = [], [], []
+    for t in range(60):
+        hand = 262 + 12 * np.sin(t / 2), 165 + 35 * np.cos(t / 2)  # within the reach of the arm
+        field, blobs = view.show(200, 340, 230, hand)
+        if t < 20:
+            continue
+        x, y = view.on_the_display(*hand)
+        found = field.occupied * (np.hypot(*(np.mgrid[:90, :160] * 8 + 4 - np.array([y, x])[:, None, None])) < 200 * zoom)
+        rows, columns = np.nonzero(found > 0.5)
+        assert len(rows), "the hand moves, so it touches"
+        away.append(np.hypot(columns * 8 + 4 - x, rows * 8 + 4 - y).min())
+        hits.append(float(field.hit(x, y, 40)) > 0.5)
+        if blobs:
+            near.append(min(np.hypot(blob.x - x, blob.y - y) for blob in blobs))
+    # The hand is as bright as the wall, and only its color tells them apart.
+    assert np.median(away) < 8 and np.percentile(away, 85) < 25 and np.mean(hits) > 0.8
+    assert len(near) > 30 and np.median(near) < 60 * zoom
 
 
 def test_nobody_and_nothing_known_leave_the_scene_alone(gfx):
@@ -631,6 +737,18 @@ def test_whoever_does_not_see_themselves_learns_how(gfx, studio):
     studio.open_scene("koi_pond")
     studio.apply({"minimal_hud": True})
     assert not mirror.run(10)
+
+
+def test_whoever_sees_themselves_is_not_covered_by_the_name_of_the_game(gfx, studio):
+    mirror = Mirror(gfx, studio, "balloon_party")
+    mirror.people, _ = people_at(320)
+    mirror.run(1)
+    assert mirror.show.scene.phase == "wait"
+    mirror.show.scene.draw = lambda room: mirror.show.scene.background(mirror.show.scene.bg, room)  # without the balloons
+    mirror.run(0.2)
+    mirror.show.frame(1 / 30, mirror.now)
+    face_and_body = gfx.ren.screenshot()[120:420, 630:650].astype(int)
+    assert (face_and_body[..., 0] > face_and_body[..., 1] + 80).all()
 
 
 def test_a_camera_that_wakes_up_for_the_mirror_is_not_reported_as_missing(gfx, studio, monkeypatch):

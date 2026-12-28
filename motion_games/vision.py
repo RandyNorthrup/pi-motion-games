@@ -238,6 +238,7 @@ class VisionEngine(threading.Thread):
         self.cap = None
         self.active_cam_id = None
         self.active_exposure = None
+        self.shape_model = None  # where people have been lately
         self.cutting = False  # whether the players are cut out of the picture
         self.prev_gray = None
         self.bg_model = None  # Adaptive EMA background eliminates trailing ghost blobs!
@@ -312,10 +313,21 @@ class VisionEngine(threading.Thread):
         capture = _open_v4l_capture(cam_id, exposure, (WIDE, HIGH), raw=True)
         if not capture.isOpened():
             return capture
-        return PlayerCamera(capture, self.state.paper, self.state.show_people, gray=(GRID_W, GRID_H), small=(CAM_W, CAM_H), flip=flip)
+        return PlayerCamera(capture, self.state.paper, self.state.show_people, gray=(MODEL_W, MODEL_H), small=(CAM_W, CAM_H), flip=flip)
 
-    def _motion_mask(self, image, threshold, projection, dt, graphics=None, people=None):
-        """Prefer present occlusion over trailing edges. Hold a stationary hand briefly. ``people`` is where movement counts."""
+    def _arrived(self, shape, dt):
+        """Where people are now and have not been a moment ago. Tells of a hand that is as bright as the wall behind it."""
+        if self.shape_model is None:
+            self.shape_model = shape.astype(np.float32)
+        old = cv2.convertScaleAbs(self.shape_model)
+        arrived = cv2.bitwise_and(cv2.compare(shape, 170, cv2.CMP_GT), cv2.compare(old, 85, cv2.CMP_LT))
+        cv2.accumulateWeighted(shape, self.shape_model, min(0.65, dt * 7), mask=cv2.compare(shape, old, cv2.CMP_LT))
+        cv2.accumulateWeighted(shape, self.shape_model, min(0.2, dt * 1.4), mask=cv2.compare(shape, old, cv2.CMP_GE))
+        return arrived
+
+    def _motion_mask(self, image, threshold, projection, dt, graphics=None, people=None, shape=None):
+        """Prefer present occlusion over trailing edges. Hold a stationary hand briefly. ``people`` is where movement counts,
+        and ``shape`` their mask of 0 to 255."""
         bg = cv2.convertScaleAbs(self.bg_model)
         delta = cv2.absdiff(bg, image)
         moved = cv2.absdiff(self.prev_gray, image)
@@ -329,6 +341,7 @@ class VisionEngine(threading.Thread):
         if projection:
             mask[:round(72 * image.shape[0] / SCREEN_H)] = 0
         if people is not None:
+            cv2.bitwise_or(mask, self._arrived(shape, dt), dst=mask)
             cv2.bitwise_and(mask, people, dst=mask)
         pixels = cv2.countNonZero(mask)
         if pixels > mask.size * (CROWD if people is None else CROWD_OF_PEOPLE):
@@ -550,7 +563,7 @@ class VisionEngine(threading.Thread):
             # Keep saved homographies and area controls in the original grid
             # units. Only the live detector runs on a smaller grid on the Pi.
             reduced = projection and H is not None
-            gw, gh = (MODEL_W, MODEL_H) if reduced else (GRID_W, GRID_H)
+            gw, gh = (MODEL_W, MODEL_H) if reduced or view is not None else (GRID_W, GRID_H)
             scale = SCREEN_W / gw
             area_scale = (GRID_W / gw) ** 2
             recent_gfx_mask = None
@@ -575,12 +588,13 @@ class VisionEngine(threading.Thread):
                 cv2.max(self.dyn_decay, cv2.compare(dyn_mask, 0, cv2.CMP_GT), dst=self.dyn_decay)
                 recent_gfx_mask = cv2.resize(self.dyn_decay, (gw, gh), interpolation=cv2.INTER_NEAREST) if reduced else self.dyn_decay
 
-            people = None
+            people = shape = None
             if view is not None:
                 gray = view.gray
                 if view.people is not None:
                     # Fast hands are blurred, so a little more than the people themselves.
-                    people = cv2.dilate(cv2.compare(cv2.resize(view.people, (GRID_W, GRID_H)), 90, cv2.CMP_GT), self.kernel_close)
+                    shape = cv2.resize(view.people, (gw, gh))
+                    people = cv2.dilate(cv2.compare(shape, 90, cv2.CMP_GT), self.kernel_close)
             elif projection and H is not None:
                 grid_bgr = self._warp(frame, H, gw, gh)
             else:
@@ -602,11 +616,15 @@ class VisionEngine(threading.Thread):
             elif self.prev_gray is None or self.bg_model is None or now < self.scene_settle_until:
                 self.prev_gray = gray_blur
                 self.bg_model = gray_blur.astype(np.float32)
+                self.shape_model = None if shape is None else shape.astype(np.float32)
                 mask = np.zeros_like(gray)
             else:
-                mask = self._motion_mask(gray_blur, threshold, projection, dt_cam, recent_gfx_mask, people)
+                mask = self._motion_mask(gray_blur, threshold, projection, dt_cam, recent_gfx_mask, people, shape)
             if reduced and feed is not None:
                 self.model.compare(now, gray_blur, dt_cam, mask)
+            if view is not None:
+                # What moves has been found in the picture of the camera, which stands still. Now it goes to where the display shows it.
+                mask = view.part.cut(mask, gw, gh, cv2.INTER_NEAREST)
             valid_contours = self._candidates(mask, recent_gfx_mask, min_area / area_scale)
 
             flow_gray = cv2.resize(gray, (FLOW_W, FLOW_H), interpolation=cv2.INTER_AREA)
@@ -619,6 +637,8 @@ class VisionEngine(threading.Thread):
                 flow_px_s = np.empty_like(flow)
                 flow_px_s[:, :, 0] = flow[:, :, 0] * (SCREEN_W / FLOW_W) / dt_cam
                 flow_px_s[:, :, 1] = flow[:, :, 1] * (SCREEN_H / FLOW_H) / dt_cam
+                if view is not None:
+                    flow_px_s = view.part.cut(flow_px_s, FLOW_W, FLOW_H) / view.part.size
             else:
                 flow_px_s = np.zeros((FLOW_H, FLOW_W, 2), dtype=np.float32)
             self.prev_flow_gray = flow_gray
@@ -668,6 +688,7 @@ class VisionEngine(threading.Thread):
                     grid_bgr = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
                     if people is not None:
                         grid_bgr[people == 0] //= 3
+                    grid_bgr = view.part.cut(grid_bgr, gw, gh)
                 vis_cam = frame.copy()
                 if cam_quad is not None and view_mode in ("wall", "floor"):
                     pts = cam_quad.astype(np.int32).reshape((-1, 1, 2))

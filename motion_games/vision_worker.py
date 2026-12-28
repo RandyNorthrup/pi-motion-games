@@ -8,6 +8,7 @@ camera. Images travel through shared memory, small values through a pipe.
 import ctypes
 import logging
 import multiprocessing as mp
+import os
 import signal
 import threading
 import time
@@ -25,6 +26,7 @@ from .vision import CAM_H, CAM_W, GRID_H, GRID_W, MotionBlob, VisionEngine
 log = logging.getLogger(__name__)
 
 SCENE_SLOTS, FRAME_SLOTS, PEOPLE_SLOTS = 32, 4, 4
+BEHIND = 5          # how far this process stands back behind the game and its sound, if there are not enough processors for all
 SETTINGS = (
     "view_mode", "screen_cam_id", "player_cam_id", "exposure", "light", "calib_number", "calibrating", "scene_id", "track_mode",
     "threshold", "bright_threshold", "min_area", "smoothing", "flip_h", "behind", "floor_rotate_180", "homography", "cam_quad",
@@ -108,6 +110,8 @@ def _answer_snapshot(state, engine, cam_id):
 def _worker(memory, pipe):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     cv2.setNumThreads(1)
+    if hasattr(os, "nice"):
+        os.nice(BEHIND)
     state = _WorkerState(np.ndarray((), LAYOUT, memory), pipe)
     engine = None
     last = None

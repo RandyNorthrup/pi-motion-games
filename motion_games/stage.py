@@ -5,8 +5,10 @@ import math
 
 import numpy as np
 
+from .bodies import Aside, Bodies, Slide
 from .engine.field import Field
 from .gfx import BLUE, GOLD, GREEN, INK, RED, WHITE
+from .mirror import People
 from .vision import SCREEN_H as H, SCREEN_W as W
 
 TAU = math.tau
@@ -45,6 +47,7 @@ class Room:
     view_mode: str = "wall"
     players: int = 1
     mirror: object = None
+    bodies: Bodies = attribute(default_factory=Bodies)  # what the players hide in the mirror view
     mirror_alpha: float = 0.38
     present: float = 0.0  # seconds since somebody arrived, 0 when empty
     absent: float = 0.0   # seconds since the last person left
@@ -198,11 +201,15 @@ class Scene:
     # How it feels to play with a controller or by touch.
     floats = False      # whether the marker of a controller touches nothing on its way, only while its button is held
     gentle = False      # whether a touch comes down softly. Elsewhere it has the force of a stomp or a slap
+    over_players = False  # whether the scene is in front of the players in the mirror, because nearly all of it is buttons
+    banner = 200          # how wide the clock or the title at the upper edge is
+    presence = 1.0        # less where the players have to see through themselves
 
     def __init__(self, gfx, sound):
         self.gfx, self.ren, self.sound = gfx, gfx.ren, sound
         self.rng = np.random.default_rng()
         self.fx = Effects(gfx, 0.0 if self.camera == "above" else 1.0)
+        self.top = Slide(W / 2)  # where the clock or a title is, so that it covers no face
         self.age = 0.0
         self.score = self.best = 0
         self.build()
@@ -214,7 +221,10 @@ class Scene:
         """Move everything by dt seconds."""
 
     def draw(self, room):
-        """Draw the frame below the shared effects."""
+        """Draw the frame below the shared effects. The players in the mirror stand in front of it."""
+
+    def signs(self, room):
+        """Draw what has to stay readable in front of the players: marks, names and cards."""
 
     def clear(self):
         """Wipe whatever the players left behind."""
@@ -226,11 +236,15 @@ class Scene:
     # Called by the main loop.
     def advance(self, dt, room):
         self.age += dt
+        self.top.lead(dt, room.bodies, 60, self.banner, 110, 400, W - 400)
         self.update(dt, room)
         self.fx.update(dt)
 
     def render(self, room, *, hud=True):
         self.draw(room)
+        if not self.over_players and isinstance(room.mirror, People):
+            self.gfx.mirror(room.mirror, self.presence)
+        self.signs(room)
         self.fx.draw()
         if hud:
             self.overlay(room)
@@ -257,8 +271,13 @@ class Scene:
     # Helpers for scenes.
     def background(self, tex, room):
         self.ren.backdrop(tex)
-        if room.mirror is not None:
-            self.gfx.mirror(room.mirror, room.mirror_alpha)
+        self.mirror(room)
+
+    def mirror(self, room, share=1.0):
+        """The place for the pale picture of the room, if the players see that. Those who are cut out of it come later."""
+        people = isinstance(room.mirror, People)
+        if room.mirror is not None and (self.over_players or not people):
+            self.gfx.mirror(room.mirror, 1.0 if people else room.mirror_alpha * share)
 
     def random(self, low, high, size=None):
         return self.rng.uniform(low, high, size)
@@ -400,23 +419,24 @@ class Game(Scene):
     def _title(self, room):
         size = float(bounce(self.phase_age, 0.5))
         gfx = self.gfx
-        gfx.plate(W / 2, H / 2, 860, 250, self.dark(), 0.9, 56)
-        gfx.text(self.name, W / 2, H / 2 - 62, 92, self.accent, scale=size, fit=800)
-        gfx.text(self.hint, W / 2, H / 2 + 14, 36, edge=None, fit=790)
+        middle = H / 2 if room.mirror is None else H - 142  # whoever sees themselves is not covered
+        gfx.plate(W / 2, middle, 860, 250, self.dark(), 0.9, 56)
+        gfx.text(self.name, W / 2, middle - 62, 92, self.accent, scale=size, fit=800)
+        gfx.text(self.hint, W / 2, middle + 14, 36, edge=None, fit=790)
         nod = math.sin(self.age * 5) * 8
         feet = room.view_mode == "floor" and not room.blind
-        self.fx.ui.draw(FEET if feet else HAND, W / 2 - 150, H / 2 + 76 + nod, 74)
-        gfx.text("Step in to play!" if feet else "Touch to play!" if room.blind else "Wave to play!", W / 2 - 100, H / 2 + 78, 36, GOLD, align=0)
+        self.fx.ui.draw(FEET if feet else HAND, W / 2 - 150, middle + 76 + nod, 74)
+        gfx.text("Step in to play!" if feet else "Touch to play!" if room.blind else "Wave to play!", W / 2 - 100, middle + 78, 36, GOLD, align=0)
 
     def hud(self):
         """The display during a round, made of quads only: images, plates and lettering."""
-        gfx, ui = self.gfx, self.fx.ui
+        gfx, ui, middle = self.gfx, self.fx.ui, self.top.x
         left = max(0, math.ceil(self.clock))
         hurry = left <= 10
         beat = 1 + (0.12 * (1 - self.clock % 1) if hurry else 0)
-        gfx.plate(W / 2, 44, 168, 60, RED if hurry else self.dark(), 0.88, 30)
-        ui.draw(CLOCK, W / 2 - 62, 42, 66 * beat, angle=math.sin(self.age * 12) * 0.12 if hurry else 0.0)
-        gfx.text(f"{left // 60}:{left % 60:02d}", W / 2 + 22, 44, 40, scale=beat)
+        gfx.plate(middle, 44, 168, 60, RED if hurry else self.dark(), 0.88, 30)
+        ui.draw(CLOCK, middle - 62, 42, 66 * beat, angle=math.sin(self.age * 12) * 0.12 if hurry else 0.0)
+        gfx.text(f"{left // 60}:{left % 60:02d}", middle + 22, 44, 40, scale=beat)
         if self.teams:
             for team, (x, color) in enumerate(((150, RED), (W - 150, BLUE))):
                 gfx.plate(x, 48, 220, 68, color, 0.95, 34)
@@ -428,7 +448,7 @@ class Game(Scene):
             ui.draw(STAR, 66, 44, 72 * (1 + 0.3 * self._bump[0]), angle=self._bump[0] * 0.5)
             gfx.text(text, 106, 46, 52, GOLD, align=0, scale=1 + 0.18 * self._bump[0])
         if self.streak >= 5:
-            gfx.text(f"{self.streak} in a row!", W / 2, 104, 36, GOLD, scale=1 + 0.05 * math.sin(self.age * 14))
+            gfx.text(f"{self.streak} in a row!", middle, 104, 36, GOLD, scale=1 + 0.05 * math.sin(self.age * 14))
 
     def headline(self):
         if self.teams:
@@ -500,5 +520,5 @@ class Flock:
         return limited
 
 
-__all__ = ["BLUE", "FEET", "GOLD", "GREEN", "Game", "Effects", "Flock", "HAND", "HEART", "H", "INK", "MEDAL", "POPPER", "Particles",
-           "RAINBOW", "RED", "Room", "STAR", "Scene", "TAU", "TROPHY", "W", "WHITE", "CROWN", "CLOCK", "bounce", "clamp", "ease"]
+__all__ = ["Aside", "BLUE", "FEET", "GOLD", "GREEN", "Game", "Effects", "Flock", "HAND", "HEART", "H", "INK", "MEDAL", "POPPER", "Particles",
+           "RAINBOW", "RED", "Room", "STAR", "Scene", "Slide", "TAU", "TROPHY", "W", "WHITE", "CROWN", "CLOCK", "bounce", "clamp", "ease"]

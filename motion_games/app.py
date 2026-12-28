@@ -330,6 +330,7 @@ class Show:
             room.blobs = [*studio.latest_blobs, *contacts] if fresh else contacts
             found = studio.latest_field if fresh else None
             room.mirror = self._players(now) if mirror else None
+            room.bodies.see(room.mirror if isinstance(room.mirror, People) else None)
             if not isinstance(room.mirror, People) or room.mirror.place is not None:
                 self._mirrored_at = now
             stamp = studio.last_tracking_ts

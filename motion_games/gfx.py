@@ -250,9 +250,9 @@ class GfxEngine:
 
     # -- shared overlays ----------------------------------------------------------------
     def mirror(self, players, alpha):
-        """Show the players in the scene: ``People``, or the picture of their room, which gets ``alpha``."""
+        """Show the players in the scene: ``People``, or the picture of their room."""
         if isinstance(players, People):
-            self.players.draw(players)
+            self.players.draw(players, alpha)
         else:
             self.players.room(players, alpha)
 

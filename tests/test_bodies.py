@@ -1,0 +1,226 @@
+"""The players stand in front of the game, and what they hide makes room for them."""
+
+import cv2
+import numpy as np
+import pytest
+
+from motion_games.bodies import DOWN, ACROSS, Aside, Bodies, Slide
+from motion_games.cutout import HIGH, WIDE
+from motion_games.mirror import People
+from motion_games.scenes import SCENES
+from motion_games.simulation import SimulatedVision, figure
+from motion_games.stage import Room
+
+DT = 1 / 60
+
+
+def somebody(*places, wide=200, top=120):
+    """Bodies that stand at these places of the display, down to its lower edge."""
+    mask = np.zeros((DOWN, ACROSS), np.uint8)
+    for x in places:
+        mask[top // 16:, int(x - wide / 2) // 16:int(x + wide / 2) // 16] = 255
+    bodies = Bodies()
+    bodies.show(mask)
+    return bodies
+
+
+class Quiet:
+    enabled = music_on = True
+    volume = 1.0
+
+    def __getattr__(self, _name):
+        return lambda *_args, **_more: None
+
+
+# -- what is hidden -------------------------------------------------------------------------------
+def test_only_what_nobody_can_see_is_hidden():
+    bodies = somebody(640)
+    assert bodies.hide(640, 400, 120)
+    assert not bodies.hide(640, 400, 400), "it looks out on both sides"
+    assert not bodies.hide(760, 400, 120) and not bodies.hide(640, 60, 100)
+    assert bodies.hide([640, 100], [400, 400], [120, 120]).tolist() == [True, False]
+    assert not Bodies().hide([640, 100], [400, 400], 100).any(), "nobody is there"
+
+
+def test_an_empty_picture_means_that_nobody_is_there():
+    bodies = somebody(640)
+    assert bodies.here
+    bodies.show(np.zeros((DOWN, ACROSS), np.uint8))
+    assert not bodies.here
+
+
+# -- things that lie there ------------------------------------------------------------------------
+def test_what_is_hidden_comes_out_within_a_second_on_the_short_way():
+    bodies, aside = somebody(640), Aside(3)
+    x, y = np.array([610.0, 690.0, 200.0]), np.array([400.0, 500.0, 300.0])
+    hidden = 0.0
+    for _ in range(90):
+        aside.lead(DT, bodies, x, y, 110)
+        hidden += DT * bodies.hide(x, y, 110).any()
+    assert hidden < 1.0
+    assert x[0] < 540 and x[1] > 740 and x[2] == 200, "each to its side, and the third one was never hidden"
+    assert abs(y[0] - 400) < 130 and abs(y[1] - 500) < 130
+
+
+def test_a_hand_that_only_passes_moves_nothing():
+    aside, x, y = Aside(1), np.array([640.0]), np.array([400.0])
+    for frame in range(60):
+        aside.lead(DT, somebody(640) if frame < 12 else somebody(200), x, y, 100)
+    assert x[0] == 640 and y[0] == 400
+
+
+def test_things_do_not_end_up_on_each_other():
+    bodies, aside = somebody(640), Aside(4)
+    x, y = np.array([600.0, 610.0, 600.0, 610.0]), np.array([380.0, 400.0, 420.0, 440.0])
+    for _ in range(120):
+        aside.lead(DT, bodies, x, y, 90)
+    apart = np.hypot(x[:, None] - x, y[:, None] - y) + np.eye(4) * 999
+    assert apart.min() > 45 and not bodies.hide(x, y, 90).any()
+
+
+def test_a_place_that_is_free_again_gets_its_thing_back():
+    aside, x, y = Aside(1, ([640.0], [400.0])), np.array([640.0]), np.array([400.0])
+    for _ in range(90):
+        aside.lead(DT, somebody(640), x, y, 200)
+    assert abs(x[0] - 640) > 100
+    for _ in range(30):
+        aside.lead(DT, somebody(200), x, y, 200)
+    assert abs(x[0] - 640) > 100, "not at once"
+    for _ in range(180):
+        aside.lead(DT, somebody(200), x, y, 200)
+    assert (x[0], y[0]) == (640, 400)
+
+
+def test_a_thing_that_begins_anew_elsewhere_forgets_its_way():
+    bodies, aside, x, y = somebody(640), Aside(1), np.array([640.0]), np.array([400.0])
+    for _ in range(26):
+        aside.lead(DT, bodies, x, y, 100)
+    x[0], y[0] = 1100, 200
+    for _ in range(60):
+        aside.lead(DT, bodies, x, y, 100)
+    assert (x[0], y[0]) == (1100, 200)
+
+
+# -- things that move by themselves ---------------------------------------------------------------
+def test_a_fish_swims_around_somebody():
+    bodies, aside = somebody(640), Aside(1)
+    x, y, vx, vy = np.array([[300.0], [420.0], [150.0], [10.0]])
+    for _ in range(300):
+        x += vx * DT
+        y += vy * DT
+        aside.lead(DT, bodies, x, y, 120, speeds=(vx, vy))
+        assert not bodies.hide(x, y, 120).any()
+
+
+def test_whoever_steps_in_front_of_a_fish_sends_it_out():
+    bodies, aside = somebody(640), Aside(1)
+    x, y, vx, vy = np.array([[660.0], [420.0], [0.0], [0.0]])
+    frames = 0
+    while bodies.hide(x, y, 100).any():
+        aside.lead(DT, bodies, x, y, 100, speeds=(vx, vy))
+        frames += 1
+        assert frames < 45
+
+
+def test_large_things_step_aside_but_not_for_a_hand():
+    step = Slide(640)
+    for _ in range(120):
+        step.lead(DT, somebody(640), 360, 380, 480, 310, 970)
+    assert abs(step.x - 640) > 200
+    kept = step.x
+    for _ in range(120):
+        step.lead(DT, somebody(640, kept, wide=60), 360, 380, 480, 310, 970)
+    assert abs(step.x - kept) < 5, "it does not run away from a hand"
+    for _ in range(240):
+        step.lead(DT, somebody(kept), 360, 380, 480, 310, 970)
+    assert abs(step.x - 640) < 5 or abs(step.x - kept) > 200
+
+
+# -- the scenes -----------------------------------------------------------------------------------
+class Watch:
+    """Notes where a scene draws things, and how long each of them has been out of sight."""
+
+    def __init__(self, gfx, monkeypatch):
+        self.on, self.seen, self.hidden, self.worst = False, [], [], (0.0,)
+        soft = gfx.shadow, gfx.glow, gfx.ring, gfx.white, gfx.spark, gfx.disc
+        for name in "sprites", "quad":
+            monkeypatch.setattr(gfx.ren, name, self._noting(getattr(gfx.ren, name), soft))
+
+    def _noting(self, real, soft):
+        def call(tex, x, y, w, h=None, *args, **more):
+            if self.on and tex not in soft:
+                size = np.maximum(w, w if h is None else h)
+                self.seen += [place for place in np.broadcast(x, y, size) if 40 < place[2] < 300]
+            return real(tex, x, y, w, h, *args, **more)
+
+        return call
+
+    def look(self, bodies, dt):
+        things, self.seen = np.array(self.seen or [(-99, -99, 50)], float), []
+        inside = (things[:, 0] > 0) & (things[:, 0] < 1280) & (things[:, 1] > 0) & (things[:, 1] < 720)
+        now = []
+        for x, y, size in things[bodies.hide(*things.T) & inside]:
+            before = [age for px, py, _, age in self.hidden if np.hypot(px - x, py - y) < 30]
+            now.append((x, y, size, max(before, default=0.0) + dt))
+            self.worst = max(self.worst, (now[-1][3], x, y, size))
+        self.hidden = now
+
+
+STILL = "lava_floor", "leaf_scatter", "flower_garden", "world_explorer", "map_quest", "thin_ice", "whack_a_mole"  # what is hidden there is the ground
+TABLES = "pinball", "bowling"  # players see through themselves there
+
+
+@pytest.mark.parametrize("name", SCENES)
+def test_nothing_stays_hidden_behind_somebody_who_stands_still(gfx, monkeypatch, name):
+    np.random.seed(5)
+    monkeypatch.setattr(np.random, "default_rng", lambda seed=5, real=np.random.default_rng: real(seed))
+    picture, mask = np.full((HIGH, WIDE, 3), 200, np.uint8), np.zeros((HIGH, WIDE), np.uint8)
+    figure(picture, mask, 250, 355, 330)
+    room = Room(view_mode="mirror", mirror=SimulatedVision.cut_out(picture, mask, 1.0), present=1.0)
+    room.bodies.see(room.mirror)
+    assert room.bodies.here
+    scene, watch = SCENES[name](gfx, Quiet()), Watch(gfx, monkeypatch)
+    for _ in range(9 * 30):
+        room.advance(1 / 30)
+        room.present = 1.0
+        scene.advance(1 / 30, room)
+        gfx.ren.clear()
+        watch.on = True
+        scene.draw(room)
+        watch.on = False
+        watch.look(room.bodies, 1 / 30)
+        gfx.ren.present()
+    scene.render(room)
+    gfx.ren.present()
+    assert name in (*STILL, *TABLES, "menu", "camera_check") or watch.worst[0] < 1.3, watch.worst
+
+
+def test_no_mole_comes_out_behind_somebody(gfx):
+    scene, room = SCENES["whack_a_mole"](gfx, Quiet()), Room(view_mode="mirror", bodies=somebody(490, wide=300))
+    came = np.zeros(len(scene.SPOTS))
+    for _ in range(40 * 30):
+        scene.advance(1 / 30, room)
+        came = np.maximum(came, scene.up)
+    x = np.array(scene.SPOTS)[:, 0]
+    behind = np.abs(x - 490) < 80
+    assert behind.sum() == 2 and came[behind].max() == 0 and came[~behind].min() == 1
+
+
+def test_people_stand_in_front_of_the_game_and_behind_its_signs(gfx):
+    """The names and cards of a scene come after the people, and everything else before them."""
+    picture, mask = np.full((HIGH, WIDE, 3), 200, np.uint8), np.zeros((HIGH, WIDE), np.uint8)
+    figure(np.zeros_like(picture), mask, 320, 355, 330)
+    picture[mask > 0] = (30, 30, 220)
+    scene = SCENES["galaxy_dance"](gfx, Quiet())
+    scene.draw = lambda room: gfx.rect(0, 0, 1280, 720, (0, 200, 0))
+    scene.signs = lambda room: gfx.rect(0, 340, 1280, 40, (0, 0, 255))
+    room = Room(view_mode="mirror", mirror=SimulatedVision.cut_out(picture, mask, 5.0))
+    gfx.mirror(People(room.mirror.picture, None, 0.0), 1.0)  # nobody was there before
+    gfx.ren.clear()
+    scene.render(room, hud=False)
+    shown = cv2.resize(gfx.ren.screenshot()[..., :3], (640, 360))
+    gfx.ren.present()
+    red, green, blue = shown[150, 320].tolist()
+    assert red > 150 and green < 100, "in front of the game"
+    red, green, blue = shown[180, 320].tolist()
+    assert blue > 200 and red < 60, "behind the sign"

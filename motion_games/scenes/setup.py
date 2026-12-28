@@ -14,6 +14,7 @@ class CameraCheck(Scene):
     accent = (92, 214, 124)
     music = ""
     floats = gentle = True
+    over_players = True  # it shows what is tracked, not the people
 
     def build(self):
         self.seen = Texture.from_array(self.ren, np.zeros((90, 160, 3), np.uint8))

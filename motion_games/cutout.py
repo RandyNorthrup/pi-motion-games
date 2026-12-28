@@ -8,6 +8,7 @@ import contextlib
 import ctypes as C
 import hashlib
 import logging
+import math
 import os
 from pathlib import Path
 import platform
@@ -29,9 +30,9 @@ FLAGS = ["-O3", "-funsafe-math-optimizations", "-fno-math-errno", "-ffinite-math
 WIDE, HIGH = 640, 360              # the camera picture on the display
 SMALL_W, SMALL_H = 128, 72         # the size of the mask
 SOMEBODY = 24                      # points of the small picture that make a person
-# The three planes of a camera picture, ready for the graphics chip: brightness, colors, and what cutout.c says about the edges.
+# A camera picture, ready for the graphics chip: brightness, colors, and what cutout.c says about the edges and the empty room.
 PICTURE = np.dtype([("light", "u1", (HIGH, WIDE)), ("colors", "u1", (HIGH // 2, WIDE // 2, 2)), ("edges", "u1", (SMALL_H, SMALL_W, 4)),
-                    ("room", "u1", (SMALL_H, SMALL_W, 4))])
+                    ("room", "u1", (SMALL_H, SMALL_W, 4)), ("detail", "u1", (HIGH, WIDE))])
 
 
 class CutoutError(RuntimeError):
@@ -190,7 +191,6 @@ def fit(planes):
 
 
 # -- people -----------------------------------------------------------------------------------------------------
-NOT_LOOKED = np.zeros((SMALL_H, SMALL_W), np.uint8)      # in place of what the network has found, for a picture that it leaves out
 
 
 class Cutout:
@@ -202,13 +202,13 @@ class Cutout:
         library.cut_free.restype = library.cut_forget.restype = None
         library.cut_free.argtypes = library.cut_forget.argtypes = [C.c_void_p]
         library.cut_find.argtypes = [C.c_void_p] * 4 + [C.c_int] * 6 + [C.c_void_p]
-        library.cut_look.argtypes = [C.c_void_p] * 4 + [C.c_int] * 4 + [C.c_void_p] * 6
+        library.cut_look.argtypes = [C.c_void_p] * 4 + [C.c_int] * 4 + [C.c_void_p] * 7
         weights = np.fromfile(WEIGHTS, "<f4")
         self.handle = library.cut_new(weights.ctypes.data, len(weights))
         if not self.handle:
             raise CutoutError("the engine does not start")
         self.people = np.zeros((SMALL_H, SMALL_W), np.uint8)  # where people are, from 0 to 255
-        self.bright = 0.5                      # how bright the people are, from 0 to 1
+        self.levels = 0.0, 1.0, 1.0            # what gives the people the whole range from dark to bright, see ``mirror.People``
         self.calm = 1.0                        # less than 1 if the camera picture is noisy
         self._facts = (C.c_int * 8)()
         self._part = 0, SMALL_W                # where the network looks next
@@ -227,21 +227,34 @@ class Cutout:
     def look(self, planes, out, found=None):
         """Second step, for the same picture. ``out`` is a ``PICTURE`` that gets everything for the display.
 
-        ``found`` may be ``NOT_LOOKED``: then the last opinion of the network stays, and only the edges follow the picture.
         Returns the part of the picture that holds people as shares: left, top, right and bottom, or None if nobody is there.
         """
         if found is None:
             found = self.find(planes)
         out["light"][...] = planes[0]
         many = self.library.cut_look(self.handle, *self._planes(planes), found.ctypes.data, out["colors"].ctypes.data, out["edges"].ctypes.data,
-                                     out["room"].ctypes.data, self.people.ctypes.data, self._facts)
-        left, top, right, bottom, bright, noise, *part = self._facts
+                                     out["room"].ctypes.data, out["detail"].ctypes.data, self.people.ctypes.data, self._facts)
+        left, top, right, bottom, _, noise, *part = self._facts
         self._part = tuple(part)
         if many < SOMEBODY:
             return None
-        self.bright += (bright / 255 - self.bright) * 0.05
+        self._level(planes[0])
         self.calm = 1 / max(1.0, noise / 250)
         return max(0, left - 1) / SMALL_W, max(0, top - 1) / SMALL_H, min(SMALL_W, right + 1) / SMALL_W, min(SMALL_H, bottom + 1) / SMALL_H
+
+    def _level(self, light):
+        """Follow slowly how dark and how bright the people are."""
+        light = cv2.resize(light, (SMALL_W, SMALL_H), interpolation=cv2.INTER_AREA)[self.people > 200]
+        if len(light) < SOMEBODY:
+            return
+        dark, some, middle, bright = np.percentile(light, (3, 25, 50, 97)) / 255
+        factor = min(1.7, max(1.0, 0.9 / max(0.1, bright - dark)))
+        # Only as much black as the darkest needs: a dark face must not lose what is in it.
+        black = max(0.0, min(0.6 * dark, bright - 0.92 / factor))
+        some, middle = (min(0.9, max(0.08, (at - black) * factor)) for at in (some, middle))
+        # Neither the middle nor the darker quarter may stay in the dark.
+        goal = black, factor, min(1.0, max(0.62, min(math.log(0.46) / math.log(middle), math.log(0.27) / math.log(some))))
+        self.levels = tuple(old + (new - old) * 0.08 for old, new in zip(self.levels, goal, strict=True))
 
     def forget(self):
         """Another camera, another room."""
