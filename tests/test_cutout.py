@@ -608,7 +608,7 @@ class Stage:
                 figure(np.zeros((HIGH, WIDE, 3), np.uint8), mask, **player(self.now * 30))
             part = self.framing.update(small(mask), self.now)
             self.parts.append(part)
-            self.cut.append(1 - np.count_nonzero(part.cut(mask, WIDE, HIGH)) * part.size**2 / max(1, np.count_nonzero(mask)))
+            self.cut.append(1 - part.cut(mask, WIDE, HIGH).mean() * part.size**2 / max(1e-6, mask.mean()))
         return part
 
 
