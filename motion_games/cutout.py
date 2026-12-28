@@ -190,6 +190,9 @@ def fit(planes):
 
 
 # -- people -----------------------------------------------------------------------------------------------------
+NOT_LOOKED = np.zeros((SMALL_H, SMALL_W), np.uint8)      # in place of what the network has found, for a picture that it leaves out
+
+
 class Cutout:
     """Finds the people in the pictures of one camera, one after the other."""
 
@@ -224,6 +227,7 @@ class Cutout:
     def look(self, planes, out, found=None):
         """Second step, for the same picture. ``out`` is a ``PICTURE`` that gets everything for the display.
 
+        ``found`` may be ``NOT_LOOKED``: then the last opinion of the network stays, and only the edges follow the picture.
         Returns the part of the picture that holds people as shares: left, top, right and bottom, or None if nobody is there.
         """
         if found is None:

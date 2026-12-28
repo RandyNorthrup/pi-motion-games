@@ -728,7 +728,8 @@ typedef struct {
     uint8_t woken[N];                       /* here is something that has begun to move at a thing, and still touches it */
     uint8_t news[N];                        /* here is something else than the room */
     int upset;                              /* in how many pictures in a row the room does not fit */
-    int search, turn, lost;                 /* where it looks next, and how often in a row it has overlooked somebody */
+    int looks, search, turn, lost;          /* how often the network has looked, where next, and how often in a row it has overlooked somebody */
+    int next[2];                            /* the left side and the width of the part where it looks next */
     int todo[N], also[N];
 } Cut;
 
@@ -1067,13 +1068,15 @@ static int crossed(const Cut *c, int x) {
 }
 
 /* What the network has ``found``, 0 where it has not looked. There its last opinion stays, also if the part that it has seen
- * ends in the middle of somebody, or if it has seen the whole picture, in which it overlooks a lot. */
-static void adopt(Cut *c, const uint8_t *found) {
+ * ends in the middle of somebody, or if it has seen the whole picture, in which it overlooks a lot. Returns whether it has
+ * looked at all: on a slow computer it leaves out some pictures. */
+static int adopt(Cut *c, const uint8_t *found) {
     enum { TRIES = 6 };
     int first = 0, end = W;
     while (first < W && !found[first]) first++;
-    while (end > first && !found[end - 1]) end--;
-    const int cut = end - first == W || (first < end && ((first > 1 && crossed(c, first)) || (end < W - 1 && crossed(c, end))));
+    if (first == W) return 0;
+    while (!found[end - 1]) end--;
+    const int cut = end - first == W || (first > 1 && crossed(c, first)) || (end < W - 1 && crossed(c, end));
     int people = 0, again = 0;
     for (int r = 0; r < H; r++) for (int x = first; x < end; x++) {
         const int i = r * W + x, was = c->mask[i] > .5f;
@@ -1088,12 +1091,13 @@ static void adopt(Cut *c, const uint8_t *found) {
         c->p[i] = keep ? most(now, c->p[i] * .9f) : now;
         if (now > .6f) c->recent[i] = PATIENCE + 1;
     }
+    return 1;
 }
 
 /* The network overlooks people who are small in what it sees, for example children, or players on both sides of a room. So
  * it looks only at the part of the picture with the people, in turns if they stand far apart. In between it looks for new
- * ones. ``part`` gets the left side and the width of the next part, in points of the small picture. */
-static void aim(Cut *c, int *part) {
+ * ones. Says so in ``next``, in points of the small picture. */
+static void aim(Cut *c) {
     static const int sizes[] = {56, 72, 96, W}, search[][2] = {{0, 72}, {56, 72}, {28, 72}, {0, W}};
     enum { MARGIN = 9, EVERY = 10, NEWS = 3, SOMETHING = 40, FAR = 8 };
     int first[2] = {W, W}, last[2] = {-1, -1}, column[W], gap = 0, split = W;
@@ -1129,16 +1133,16 @@ static void aim(Cut *c, int *part) {
         if (seen) continue;
         for (int r = 0; r < H; r++) if (c->news[r * W + x]) { news++; at += x; }
     }
-    if (many && news > SOMETHING && c->pictures % NEWS == 0) {
+    if (many && news > SOMETHING && c->looks % NEWS == 0) {
         const int left = at / news - sizes[1] / 2;
-        part[0] = left < 0 ? 0 : left > W - sizes[1] ? W - sizes[1] : left;
-        part[1] = sizes[1];
-    } else if (!many || c->pictures % (c->pictures < START ? 3 : EVERY) == 0) {
+        c->next[0] = left < 0 ? 0 : left > W - sizes[1] ? W - sizes[1] : left;
+        c->next[1] = sizes[1];
+    } else if (!many || c->looks % (c->looks < START ? 3 : EVERY) == 0) {
         const int *next = search[c->search++ & 3];
-        part[0] = next[0]; part[1] = next[1];
+        c->next[0] = next[0]; c->next[1] = next[1];
     } else {
         c->turn = many == 2 && !c->turn;
-        part[0] = place[c->turn][0]; part[1] = place[c->turn][1];
+        c->next[0] = place[c->turn][0]; c->next[1] = place[c->turn][1];
     }
 }
 
@@ -1159,7 +1163,8 @@ API void cut_forget(Cut *c) {
     memset(c->near_life, 0, sizeof c->near_life);
     memset(c->woken, 0, sizeof c->woken);
     memset(c->news, 0, sizeof c->news);
-    c->search = c->turn = c->lost = c->upset = 0;
+    c->looks = c->search = c->turn = c->lost = c->upset = 0;
+    c->next[0] = 0; c->next[1] = W;
     c->pictures = 0;
     c->light = c->steady = 1.f;
     c->noise = 3.f;
@@ -1244,7 +1249,7 @@ API int cut_look(Cut *c, const uint8_t *y, const uint8_t *cb, const uint8_t *cr,
         else for (int x = 0; x < w / 2; x++) { colors[2 * x] = p[x * across]; colors[2 * x + 1] = q[x * across]; }
         colors += w / 2 * 2;
     }
-    adopt(c, found);
+    const int looked = adopt(c, found);
     if (!c->pictures) for (int i = 0; i < N; i++) { c->before[i] = c->anchor[i] = c->y[i]; c->still[i] = NOW; c->sum[i] = -6.f; }
     c->pictures++;
     compare(c);
@@ -1266,6 +1271,7 @@ API int cut_look(Cut *c, const uint8_t *y, const uint8_t *cb, const uint8_t *cr,
         bottom = r + 1;
     }
     facts[0] = left; facts[1] = top; facts[2] = right; facts[3] = bottom; facts[4] = (int)(bright / all); facts[5] = (int)(c->noise * 100.f);
-    aim(c, facts + 6);
+    if (looked) { c->looks++; aim(c); }
+    facts[6] = c->next[0]; facts[7] = c->next[1];
     return many;
 }

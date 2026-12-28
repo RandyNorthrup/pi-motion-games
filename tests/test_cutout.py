@@ -11,7 +11,7 @@ import pytest
 
 from motion_games import cutout, vision
 from motion_games.app import GONE, UNSEEN, Show
-from motion_games.cutout import HIGH, PICTURE, SMALL_H, SMALL_W, SOMEBODY, WIDE, Cutout, CutoutError, Decoder, fit, split
+from motion_games.cutout import HIGH, NOT_LOOKED, PICTURE, SMALL_H, SMALL_W, SOMEBODY, WIDE, Cutout, CutoutError, Decoder, fit, split
 from motion_games.mirror import People
 from motion_games.player_camera import PlayerCamera
 from motion_games.simulation import CLOTHES, SKIN, SimulatedVision, figure, living_room, mirrored
@@ -215,13 +215,47 @@ def test_light_and_a_bumped_camera_do_not_bring_back_the_room():
     assert max(room for _, room in bumped[10:]) < 20 and min(share for share, _ in bumped[10:]) > 0.9
 
 
-def test_two_small_players_far_apart_are_both_there():
+def leave_out(film):
+    """From now on the network only looks at every second picture, as on a slow computer."""
+    engine, look, turn = film.engine, film.engine.look, iter(range(10**6))
+
+    def every_second(planes, paper):
+        if next(turn) % 2 == 0:
+            return look(planes, paper)
+        part = engine._part
+        place = look(planes, paper, NOT_LOOKED)
+        assert engine._part == part, "otherwise it would always leave out the same player"
+        return place
+
+    engine.look = every_second
+
+
+@pytest.mark.parametrize("every", [1, 2])
+def test_two_small_players_far_apart_are_both_there(every):
     film = Film()
+    if every == 2:
+        leave_out(film)
     for _ in range(20):
         film.show()
     how = {"tall": 210, "feet": 310}
     together = [film.show(waving(t, x=min(130, 6 * t - 60), **how), waving(t + 9, x=max(530, 700 - 6 * t), clothes=CLOTHES[1], **how)) for t in range(140)]
     assert np.mean([share for share, _ in together[60:]]) > 0.9 and min(share for share, _ in together[60:]) > 0.8
+
+
+def test_a_network_that_leaves_out_pictures_still_shows_people_whole():
+    """On a slow computer it only looks at every second one. Somebody who comes in fast drags a piece of the room along, not for long."""
+    film = Film()
+    leave_out(film)
+    for _ in range(20):
+        film.show()
+    seen = [film.show(waving(t, x=min(300, -60 + 12 * t))) for t in range(90)]
+    assert min(share for share, _ in seen[45:]) > 0.9
+    assert max(room for _, room in seen) < 0.06 * SMALL_W * SMALL_H and max(room for _, room in seen[45:]) < 20
+    different = []
+    for t in range(90, 96):
+        film.show(waving(t, x=300 + 25 * (t - 89)))
+        different.append(film.engine.people.copy())
+    assert all((one != two).any() for one, two in zip(different, different[1:], strict=False)), "each picture has a mask of its own"
 
 
 def test_a_thing_that_looks_like_a_person_belongs_to_the_room():
@@ -297,6 +331,27 @@ def test_the_player_camera_shows_people_and_tells_where_they_are():
     assert not camera.capture.open and not camera.isOpened()
     assert threading.active_count() == before
     assert camera.read() == (False, None)
+
+
+def test_the_network_may_leave_out_every_second_picture(monkeypatch):
+    monkeypatch.setattr(PlayerCamera, "every", 2)
+    cut, pause = [], [0]
+
+    class Engine(Cutout):
+        def look(self, planes, out, found=None):
+            cut.append(found is NOT_LOOKED)
+            time.sleep(pause[0])
+            return super().look(planes, out, found)
+
+    film = Film()
+    camera, shown = open_camera(Camera(lambda t: film.picture(waving(t, x=200))[0]), engine=Engine)
+    assert wait_for(lambda: len(cut) > 40 and shown[-1]["place"])
+    assert 0.25 < np.mean(cut) < 0.6
+    pause[0] = 0.15
+    begin = len(cut) + 2
+    assert wait_for(lambda: len(cut) > begin + 6)
+    camera.release()
+    assert not any(cut[begin:]), "if the cut is late, it gets the pictures that the network has seen"
 
 
 def test_a_camera_that_goes_away_ends_the_player_camera():

@@ -3,7 +3,8 @@
 The steps run side by side, because together they take longer than a camera picture lasts: one thread receives the
 pictures and unpacks them, a second one lets the network look at them, a third one cuts out the people and sends them to
 the display at once. Whoever calls ``read`` looks for movement in the same picture, with the same people. A step that
-is late takes the newest picture and leaves out the others.
+is late takes the newest picture and leaves out the others. On a slow computer the network only looks at some of the
+pictures; people who move fast then drag a piece of their room along for a moment.
 """
 
 from dataclasses import dataclass
@@ -14,7 +15,7 @@ import time
 import cv2
 import numpy as np
 
-from .cutout import Cutout, CutoutError, Decoder, fit, split
+from .cutout import NOT_LOOKED, Cutout, CutoutError, Decoder, fit, split
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +34,8 @@ class View:
 
 class PlayerCamera:
     """Reads from ``capture``. ``paper()`` gives an empty ``cutout.PICTURE``, and ``show(**facts)`` puts it on the display."""
+
+    every = 1                             # the network looks at each picture, or at each second one
 
     def __init__(self, capture, paper, show, *, gray, small, flip=True, engine=Cutout):
         self.capture, self.paper, self.show, self.engine = capture, paper, show, engine
@@ -128,9 +131,17 @@ class PlayerCamera:
         except CutoutError as error:
             self.problem = str(error)
             log.warning("nobody can be cut out: %s", error)
+        number = 0
         while (work := self._take("_fresh")) is not None:
             stamp, planes, decoder = work
-            self._hand_over("_found", stamp, planes, self._cutout.find(planes) if self._cutout else None, decoder)
+            found, number = None, number + 1
+            if self._cutout:
+                found = NOT_LOOKED if number % self.every else self._cutout.find(planes)
+            with self._news:
+                if found is NOT_LOOKED and self._found is not None:
+                    self._free.append(decoder)     # the picture before still waits, and the network has looked at that one
+                    continue
+            self._hand_over("_found", stamp, planes, found, decoder)
 
     def _cut(self):
         while (work := self._take("_found")) is not None:
