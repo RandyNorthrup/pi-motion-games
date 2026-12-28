@@ -700,7 +700,9 @@ static void net_run(Net *n, const uint8_t *rgb, uint8_t *mask) {
 enum { NET_W = 256, NET_H = 144, NET_N = NET_W * NET_H };       /* what the network sees */
 enum { W = NET_W / 2, H = NET_H / 2, N = W * H };               /* everything else. The edges come from the large picture */
 enum { ARM = 30, PATIENCE = 90 };           /* how far a hand can be from a person, and for how many pictures they stay without the network */
-typedef struct { float *y, *cb, *cr, *person, *seen; } View;    /* a color, how much of a person it was, and in how many pictures */
+enum { LONG = 300 };                        /* nobody stands without the slightest movement for so many pictures, but things do */
+/* A color, how much of a person it was, and in how many pictures. ``person`` below 0: a thing that the network takes for a person. */
+typedef struct { float *y, *cb, *cr, *person, *seen; } View;
 typedef struct {
     Net *net;
     int pictures;                           /* since the camera has started */
@@ -710,6 +712,7 @@ typedef struct {
     float light, noise, shift[2];           /* of the whole picture, in comparison with the room that has been learned */
     float *local;                           /* the light at each place */
     float *before, *mask, *sum;             /* the last brightness, the mask and its evidence */
+    float *anchor, *still;                  /* the brightness since something has moved here, and for how many pictures that is */
     float *recent;                          /* for how many more pictures somebody whom the network has seen here may stay */
     float *p, *evidence, *known, *box[6];
     float *from_other, *hit, *held;
@@ -791,6 +794,32 @@ static void connect(Cut *c, const float *evidence) {
     for (int i = 0; i < N; i++) part[i] = part[i] >> 2;
 }
 
+/* The network takes some things for people: a coat on a hook, a poster, a traffic cone. But people move, at least a
+ * little. A piece in which nothing at all has moved for a long time belongs to the room. This asks for a whole piece, because
+ * the legs of somebody who sits may well rest. */
+static void find_things(Cut *c) {
+    uint8_t at[N + 2 * W + 2] = {0}, *in = at + W + 1;
+    for (int i = 0; i < N; i++) in[i] = c->mask[i] > .5f;
+    for (int from = 0; from < N; from++) {
+        if (in[from] != 1) continue;
+        int many = 1, moved = 0;
+        c->todo[0] = from; in[from] = 2;
+        for (int next = 0; next < many; next++) {
+            const int i = c->todo[next];
+            moved += c->still[i] < LONG;
+            for (int y = -W; y <= W; y += W) for (int x = -1; x <= 1; x++) {
+                const int k = i + y + x;
+                if (k >= 0 && k < N && in[k] == 1) { in[k] = 2; c->todo[many++] = k; }
+            }
+        }
+        if (moved * 100 > many) continue;
+        for (int next = 0; next < many; next++) for (int y = -W; y <= W; y += W) for (int x = -1; x <= 1; x++) {
+            const int k = c->todo[next] + y + x;
+            if (k >= 0 && k < N && c->still[k] >= LONG && c->hit[k] > 0.f) (c->from_other[k] > 0.f ? c->other : c->empty).person[k] = -1.f;
+        }
+    }
+}
+
 /* The light may change, and with it the whole room: for all of it, and a little different in each corner. */
 static void compare_light(Cut *c) {
     const float *restrict y = c->y, *restrict cb = c->cb, *restrict cr = c->cr, *restrict p = c->p, *restrict mask = c->mask, *restrict known = c->known;
@@ -818,7 +847,7 @@ static void compare(Cut *c) {
     const float *restrict y = c->y, *restrict cb = c->cb, *restrict cr = c->cr;
     float *restrict p = c->p, *restrict mask = c->mask, *restrict known = c->known, *restrict evidence = c->evidence, *restrict sum = c->sum;
     float *restrict held = c->held, *restrict recent = c->recent, *restrict local = c->local, *restrict before = c->before;
-    float *restrict hit = c->hit, *restrict from_other = c->from_other;
+    float *restrict hit = c->hit, *restrict from_other = c->from_other, *restrict differs = c->box[3], *restrict anchor = c->anchor, *restrict still = c->still;
     const View a = c->empty, b = c->other;
     for (int i = 0; i < N; i++) known[i] = (1.f - ramp(a.person[i], .05f, .5f)) * ramp(a.seen[i], 2.f, 8.f);
     compare_light(c);
@@ -831,10 +860,13 @@ static void compare(Cut *c) {
         /* A shadow is somewhat darker than the room and has the same color. */
         const float shadow = above(0.f, dy) * within((yy + 4.f) * (5.f / (should + 4.f)) - 2.25f, 0.f, 1.f) * (1.f - ramp(dc, 8.f, 18.f));
         const float d = off * (1.f - shadow) * calm;
+        differs[i] = ramp(d, 6.f, 14.f) * known[i];
         float e = 4.f * ramp(d, 4.f, 12.f) - 4.f + 4.5f * ramp(d, 12.f, 30.f);
         /* Exactly the room, and that is well known: not even a network that is sure can make a person of it. Except in the
          * middle of a person, where clothes may have the color of the wall. */
-        e -= 4.f * (1.f - ramp(d, 4.f, 8.f)) * (1.f - ramp(person_a, .02f, .2f)) * ramp(seen_a, 10.f, 30.f) * (1.f - ramp(near[i], .95f, .99f));
+        const float exact = 1.f - ramp(off * calm, 4.f, 8.f), thing = above(0.f, person_a) * exact;
+        e -= 4.f * exact * (1.f - ramp(person_a, .02f, .2f)) * ramp(seen_a, 10.f, 30.f) * most(1.f - ramp(near[i], .95f, .99f), thing);
+        p[i] *= 1.f - thing;
         evidence[i] = (e - above(shadow, .5f) * most(e + 1.f, 0.f)) * known[i];
         /* Which of the two views is this? What the network thought of it before counts too. */
         const float db = fabsf(yy - b.y[i] * light) + 1.5f * (fabsf(u - b.cb[i]) + fabsf(v - b.cr[i]));
@@ -845,11 +877,14 @@ static void compare(Cut *c) {
     }
     for (int i = 0; i < N; i++) near[i] = c->opinion[(int)(p[i] * 255.f)];
     APART for (int i = 0; i < N; i++) {
-        const float now = pick(above(p[i], .6f), PATIENCE, most(recent[i] - 1.f, 0.f)), net = near[i], more = evidence[i] + other[i];
+        const float now = pick(above(p[i], .6f), PATIENCE, most(recent[i] - 1.f, 0.f)), net = near[i];
+        /* A fast hand is blurred and pale. The network does not know it, but something moves there and it is not the room. */
+        const float fast = 3.f * ramp(fabsf(y[i] - before[i]), 5.f, 15.f) * differs[i];
         recent[i] = now;
         held[i] = above(mask[i], .6f) * above(.4f, p[i]) * most(above(evidence[i], 2.f), above(other[i], 1.5f)) * above(now, 0.f);
-        /* Close to a person the network often overlooks something. */
-        small[i] = least(net, 0.f) * .45f + most(net, 0.f) + more;
+        /* Close to a person the network often overlooks something. A no may not count more than a yes, or thin arms get lost
+         * between their neighbors. */
+        small[i] = most(least(net, 0.f) * .45f + most(net, 0.f) + evidence[i] + other[i] + fast, -3.f);
     }
     connect(c, small);
     APART for (int i = 0; i < N; i++) {
@@ -865,6 +900,9 @@ static void compare(Cut *c) {
         sum[i] = now + (within(sum[i], -6.f, 6.f) - now) * keep;
         mask[i] = ease(sum[i], -2.2f, 2.2f);
         before[i] = y[i];
+        const float moved = above(fabsf(y[i] - anchor[i]) * calm, 5.f);
+        anchor[i] = pick(moved, y[i], anchor[i]);
+        still[i] = pick(moved, 0.f, still[i] + 1.f);
         near[i] = most(p[i], mask[i]);
     }
     /* Remember what has been seen. Close to a person the network overlooks feet and hands, so its no counts less there. */
@@ -878,12 +916,14 @@ static void compare(Cut *c) {
         const float share_b = pick(above(nb, 3.5f), pick(above(nb, 9.5f), .05f, .14f), pick(above(nb, .5f), .35f, 1.f)) * in_b;
         const float ay2 = ay + (yy - ay) * share_a, au2 = au + (u - au) * share_a, av2 = av + (v - av) * share_a, as2 = least(na + in_a, 250.f);
         const float by2 = by + (yy - by) * share_b, bu2 = bu + (u - bu) * share_b, bv2 = bv + (v - bv) * share_b, bs2 = least(nb + in_b, 250.f);
-        const float ap2 = ap + (person - ap) * learn * least(share_a, pick(above(na, 25.f), .03f, 1.f)), bp2 = bp + (person - bp) * learn * least(share_b, pick(above(nb, 25.f), .03f, 1.f));
+        const float ap1 = most(ap, 0.f), ap2 = pick(above(0.f, ap) * above(na, .5f), ap, ap1 + (person - ap1) * learn * least(share_a, pick(above(na, 25.f), .03f, 1.f)));
+        const float bp1 = most(bp, 0.f), bp2 = pick(above(0.f, bp) * above(nb, .5f), bp, bp1 + (person - bp1) * learn * least(share_b, pick(above(nb, 25.f), .03f, 1.f)));
         /* The view with less of a person is the room. A thing that has been moved belongs to the room after a moment. */
         const float turn = most(above(bs2, 5.5f) * above(ap2 - .1f, bp2), above(bs2, 45.f) * above(.1f, bp2) * in_b);
         a.y[i] = pick(turn, by2, ay2); a.cb[i] = pick(turn, bu2, au2); a.cr[i] = pick(turn, bv2, av2); a.person[i] = pick(turn, bp2, ap2); a.seen[i] = pick(turn, bs2, as2);
         b.y[i] = pick(turn, ay2, by2); b.cb[i] = pick(turn, au2, bu2); b.cr[i] = pick(turn, av2, bv2); b.person[i] = pick(turn, ap2, bp2); b.seen[i] = pick(turn, as2, bs2);
     }
+    if (c->pictures % 15 == 0) find_things(c);
 }
 
 /* What the graphics chip needs for the edges, as four numbers for each point of the small picture. Close to an edge the
@@ -955,7 +995,7 @@ API void cut_free(Cut *c) {
     free(c);
 }
 
-enum { PLANES = 29, ROW = N + 80 };           /* planes at the same place of the cache would push each other out */
+enum { PLANES = 31, ROW = N + 80 };           /* planes at the same place of the cache would push each other out */
 
 /* The camera has changed: forget the room. */
 API void cut_forget(Cut *c) {
@@ -972,7 +1012,7 @@ API Cut *cut_new(const float *weights, int count) {
     if (!c) return NULL;
     c->net = net_new(weights, count, NET_W, NET_H);
     float **all[] = {&c->y, &c->cb, &c->cr, &c->empty.y, &c->empty.cb, &c->empty.cr, &c->empty.person, &c->empty.seen, &c->other.y, &c->other.cb, &c->other.cr,
-                     &c->other.person, &c->other.seen, &c->local, &c->before, &c->mask, &c->sum, &c->recent, &c->p, &c->evidence, &c->known, &c->from_other, &c->hit, &c->held,
+                     &c->other.person, &c->other.seen, &c->local, &c->before, &c->anchor, &c->still, &c->mask, &c->sum, &c->recent, &c->p, &c->evidence, &c->known, &c->from_other, &c->hit, &c->held,
                      &c->box[0], &c->box[1], &c->box[2], &c->box[3], &c->box[4], &c->box[5]};
     _Static_assert(sizeof all / sizeof *all == PLANES + 1, "one place for each");
     c->memory = c->net ? room(c->net, (long)(PLANES + 1) * ROW) : NULL;

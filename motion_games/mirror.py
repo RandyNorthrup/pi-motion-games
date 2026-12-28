@@ -41,10 +41,12 @@ void main() {
   vec3 contrast = inside - room.rgb;
   vec3 other = here - room.rgb;
   float share = length(other) / (length(contrast) + 0.02);
-  mask = mix(mask, smoothstep(0.1, 0.9, share), unsure * smoothstep(0.1, 0.235, dot(abs(contrast), vec3(1.0))));
+  // A fast hand is a thin veil in the camera picture. It is made as solid as the rest, with the color from further inside.
+  float known = unsure * smoothstep(0.1, 0.235, dot(abs(contrast), vec3(1.0)));
+  float veil = max(1.0 - mask, known * (1.0 - min(share, 1.0)));
+  mask = mix(mask, smoothstep(0.05, 0.6, share), known);
   mask *= 1.0 - unsure * (1.0 - smoothstep(0.02, 0.055, dot(abs(other), vec3(1.0, 1.5, 1.5)) * u_calm));
-  float rim = 1.0 - mask;
-  vec3 seen = mix(here, inside, vec3(rim, min(2.0 * rim, 1.0), min(2.0 * rim, 1.0))) - vec3(0.0, 0.50196, 0.50196);
+  vec3 seen = mix(here, inside, vec3(veil, min(2.0 * veil, 1.0), min(2.0 * veil, 1.0))) - vec3(0.0, 0.50196, 0.50196);
   vec3 rgb = clamp(vec3(seen.r + 1.402 * seen.b, seen.r - 0.344 * seen.g - 0.714 * seen.b, seen.r + 1.772 * seen.g), 0.0, 1.0);
   rgb *= 1.0 + u_lift * (1.0 - rgb);
   // The light of the scene
@@ -53,7 +55,22 @@ void main() {
   rgb *= mix(vec3(1.0), scene / (bright + 0.04), 0.13) * (0.9 + 0.25 * bright);
   rgb *= 1.0 + scene * (0.5 - 0.5 * smoothstep(0.55, 0.9, edge.r));
   float shadow = 0.4 * smoothstep(0.1, 0.9, texture2D(t2, at - vec2(0.012 * u_side, 0.03)).a);
-  gl_FragColor = vec4(clamp(rgb, 0.0, 1.0) * mask, mask + rim * shadow);
+  gl_FragColor = vec4(clamp(rgb, 0.0, 1.0) * mask, mask + (1.0 - mask) * shadow);
+}
+"""
+
+# A thin line of light around the people. Without it dark clothes get lost in a dark scene.
+_LINE_FS = """
+precision mediump float; varying vec2 uv; uniform sampler2D t0; uniform sampler2D t1;
+void main() {
+  vec4 here = texture2D(t0, uv);
+  vec2 step = vec2(1.6 / 640.0, 1.6 / 360.0);
+  float near = max(max(texture2D(t0, uv + vec2(step.x, step.y)).a, texture2D(t0, uv + vec2(-step.x, step.y)).a),
+                   max(texture2D(t0, uv + vec2(step.x, -step.y)).a, texture2D(t0, uv - step).a));
+  vec3 scene = texture2D(t1, uv).rgb;
+  float line = smoothstep(0.45, 0.95, near) * (1.0 - smoothstep(0.45, 1.0, here.a)) * 0.75;
+  vec3 light = mix(vec3(1.0), scene / (max(scene.r, max(scene.g, scene.b)) + 0.04), 0.35);
+  gl_FragColor = vec4(mix(here.rgb, light, line), mix(here.a, 1.0, line));
 }
 """
 
@@ -83,7 +100,8 @@ class Mirror:
         ren = self.ren
         self.planes = [Texture.from_array(ren, picture[name]) for name in PLANES]
         self.shader = ren.shader(_PEOPLE_FS)
-        self.people = ren.target(WIDE, HIGH)
+        self.line = ren.shader(_LINE_FS)
+        self.bare, self.people = ren.target(WIDE, HIGH), ren.target(WIDE, HIGH)
         self.look, self.light = ren.target(LIGHT_W, LIGHT_H), ren.target(LIGHT_W, LIGHT_H)
 
     def room(self, rgb, alpha):
@@ -129,8 +147,10 @@ class Mirror:
             left, right = 1 - right, 1 - left
         # The shadow falls to the right and down.
         self.at = left, top, right, bottom = max(0.0, left - 0.06), max(0.0, top - 0.06), min(1.0, right + 0.08), min(1.0, bottom + 0.1)
-        self.ren.draw_to(self.people, (0, 0, 0, 0))
+        self.ren.draw_to(self.bare, (0, 0, 0, 0))
         light, colors, edges, room = self.planes
         self.ren.fullscreen(self.shader, light, colors, edges, self.light, room, rows=(top, bottom), u_side=-1.0 if people.flip else 1.0, u_calm=people.calm,
                             u_lift=min(LIFT, max(0.0, (BRIGHT - people.bright) * 1.8)))
+        self.ren.draw_to(self.people, (0, 0, 0, 0))
+        self.ren.fullscreen(self.line, self.bare, self.light, rows=(top, bottom))
         self.ren.draw_to(None)
