@@ -261,16 +261,46 @@ def swinging(t, x, tall, feet, phase):
     return {"x": x + 8 * np.sin(t / 7 + phase), "feet": feet, "tall": tall, "hands": hands}
 
 
+def plain_wall():
+    wall = np.empty((HIGH, WIDE, 3), np.uint8)
+    wall[:] = np.linspace((196, 204, 208), (168, 180, 186), WIDE)
+    return wall
+
+
 @pytest.mark.parametrize("many", [2, 4])
 def test_swinging_arms_leave_nothing_of_the_wall_behind_from_the_first_second_on(many):
     """Nobody has ever seen the wall behind them. The network looks at two people in turns, and at four from far away."""
-    wall = np.empty((HIGH, WIDE, 3), np.uint8)
-    wall[:] = np.linspace((196, 204, 208), (168, 180, 186), WIDE)
-    film, wide, tall = Film(wall), WIDE / many, 300 if many == 2 else 330
+    film, wide, tall = Film(plain_wall()), WIDE / many, 300 if many == 2 else 330
     shown = [film.show(*(swinging(t, wide * (k + 0.5), tall, 355, k * 1.7) for k in range(many))) for t in range(75)]
     whole, wrong = np.array(shown).T
     assert whole[12:].min() > 0.9, "everybody is there within a second, although all of them move at the same time"
     assert wrong[15:].mean() < 5, "without the repair it was the wall in 170 to 270 of 9216 places around four people"
+
+
+@pytest.mark.parametrize("many", [2, 4])
+def test_whoever_moves_is_there_at_once(many):
+    film, wide = Film(plain_wall()), WIDE / many
+    shown = [film.show(*(swinging(t, wide * (k + 0.5), 300 if many == 2 else 330, 355, k * 1.7) for k in range(many))) for t in range(15)]
+    whole, wrong = np.array(shown).T
+    assert whole[2:].min() > 0.9, "in the third picture. It took five, and with real people one of four came after two seconds"
+    assert wrong.mean() < 12, "and as little of the wall as possible comes with them: it was 18 around four, before anybody knew the wall"
+
+
+@pytest.mark.parametrize(("small", "tall", "speed"), [(130, 200, 8), (130, 200, 16), (130, 320, 30), (150, 260, 24)])
+def test_whoever_walks_in_does_not_fall_apart_while_the_network_looks_at_somebody_else(small, tall, speed):
+    """It looks at the two in turns, and at the whole picture now and then, in which it overlooks a lot. None of this means that the camera
+    has been moved. There were pictures with a tenth or half of the walker."""
+    film, beside = Film(), {"x": 120, "tall": small, "feet": 300}
+    for t in range(40):
+        film.show(waving(t, **beside))
+    seen = []
+    for t in range(50):
+        walker = {"x": max(700 - speed * t, 330 + 6 * np.sin(t)), "feet": 355, "tall": tall}
+        film.show(waving(t + 40, **beside), walker)
+        inside = film.picture(walker)[1] > 250
+        seen.append(float((film.engine.people > 127)[inside].mean()) if inside.sum() > 100 else 0.0)
+    first = next(t for t, share in enumerate(seen) if share > 0.05)
+    assert first < 14 and min(seen[first:]) > 0.9
 
 
 def test_two_small_players_far_apart_are_both_there():

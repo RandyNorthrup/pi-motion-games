@@ -705,6 +705,7 @@ enum { NET_W = 256, NET_H = 144, NET_N = NET_W * NET_H };       /* what the netw
 enum { W = NET_W / 2, H = NET_H / 2, N = W * H };               /* everything else. The edges come from the large picture */
 enum { ARM = 30, PATIENCE = 90, GAPS = 64 }; /* how far a hand can be from a person, for how many pictures they stay without the network, how many wrists there may be */
 enum { LONG = 300, START = 60, NOW = 15, LOOK = 5 };   /* pictures: a thing has not moved for so long, the camera starts, just now, how often this looks */
+enum { STRANGERS = 20 };                                /* so many places of somebody new are worth a look at once */
 enum { ACROSS = 5, FULL_W = ACROSS * W, FULL_H = ACROSS * H, FULL_N = FULL_W * FULL_H };   /* the camera picture for the display */
 /* A color, how much of a person it was, in how many pictures, and whether it was there when the camera started. ``person``
  * below 0: a thing that the network takes for a person. */
@@ -736,6 +737,7 @@ typedef struct {
     int restless;                           /* in how many looks in a row, every ``LOOK`` pictures, something has moved in a good part of the picture */
     int looks, search, turn, lost;          /* how often the network has looked, where next, and how often in a row it has overlooked somebody */
     int next[2];                            /* the left side and the width of the part where it looks next */
+    int vague;                              /* it has looked at the whole picture this time, in which it overlooks a lot */
     uint8_t detail[FULL_N];                 /* the empty room in the size of the camera picture: 128 and what it is brighter than the small room */
     uint8_t fine[N];                        /* how often that has been looked at here */
     int todo[N], also[N];
@@ -865,7 +867,7 @@ static void find_things(Cut *c) {
     int all = 0;
     for (int i = 0; i < N; i++) { in[i] = (c->mask[i] > .5f) | (c->p[i] > .5f); all += c->still[i] < NOW; }
     /* A camera that shakes or is held in a hand. Nobody can tell what moves by itself, but whoever plays must not stay invisible. */
-    c->restless = all * 4 > N ? c->restless + 1 : 0;
+    if (c->pictures % LOOK == 0) c->restless = all * 4 > N ? c->restless + 1 : 0;
     for (int from = 0; from < N; from++) {
         if (in[from] != 1) continue;
         int many = 1, moves = 0, moved = 0, first = 0, alive = 0, awake = 0;
@@ -1012,7 +1014,7 @@ static void compare(Cut *c) {
     connect(c, small);
     /* The network overlooks an arm or a leg, but not most of what is there. If that much differs from the room, or something in
      * most corners of the picture, it is not the room any more: somebody has moved the camera. Then only the network counts,
-     * and the room is learned again. */
+     * and the room is learned again. Where the network has not looked this time, or not closely, its silence says nothing. */
     int spread = 0;
     for (int r = 0; r < H; r += H / 2) for (int x = 0; x < W; x += 8) {
         int many = 0;
@@ -1021,13 +1023,15 @@ static void compare(Cut *c) {
     }
     float sure = 0.f, alone = 0.f;
     for (int i = 0; i < N; i++) {
-        const float there = above(small[i], 0.f) * (float)c->part[i], known_as = most(above(p[i], .5f), above(recent[i], 0.f) * above(mask[i], .5f));
+        const float there = above(small[i], 0.f) * (float)(c->part[i] & c->looked[i] & !c->vague), known_as = most(above(p[i], .5f), above(recent[i], 0.f) * above(mask[i], .5f));
         sure += there * known_as; alone += there * (1.f - known_as);
     }
     const int upset = alone > 60.f + .5f * sure || spread > 16;
-    c->upset = upset ? c->upset + 1 : 0;
+    c->upset = upset ? c->upset + 1 : c->vague ? c->upset : 0;
+    /* In a single picture the network may overlook somebody who is nevertheless there, and they must not fall apart. */
+    const float doubtful = (float)(spread > 16 || c->upset > 1);
     APART for (int i = 0; i < N; i++) {
-        const float with = pick((float)upset, least(small[i], near[i]), small[i]), without = least(near[i] + least(evidence[i], 0.f), -3.f);
+        const float with = pick(doubtful, least(small[i], near[i]), small[i]), without = least(near[i] + least(evidence[i], 0.f), -3.f);
         small[i] = pick((float)c->part[i], with, without);
     }
     blur(small, other, 1);
@@ -1081,7 +1085,10 @@ static void compare(Cut *c) {
         memset(c->fine, 0, sizeof c->fine);
         for (int i = 0; i < N; i++) if (hit[i] == 0.f || from_other[i] > 0.f) { a.seen[i] = b.seen[i] = 0.f; a.person[i] = b.person[i] = 1.f; }
     }
-    if (c->pictures % LOOK == 0) find_things(c);
+    /* The network has just seen somebody whom nobody knows yet, and they move: nobody has to wait for the next look. */
+    int strangers = 0;
+    for (int i = 0; i < N; i++) strangers += c->fresh[i] & !c->near_life[i] & (p[i] > .6f) & (still[i] < NOW);
+    if (c->pictures % LOOK == 0 || strangers > STRANGERS) find_things(c);
 }
 
 /* Learns what the room looks like in the size of the camera picture, where nobody is. One part of the picture after the other: the room
@@ -1294,7 +1301,7 @@ static void adopt(Cut *c, const uint8_t *found) {
     while (first < W && !found[first]) first++;
     if (first == W) return;
     while (!found[end - 1]) end--;
-    const int whole = end - first == W;
+    const int whole = c->vague = end - first == W;
     /* Whoever stands at the border of this part is cut there, and the network does not see them well. */
     const int from = first > 1 && !whole ? reaches(c, first, 1) : first, to = end < W - 1 && !whole ? reaches(c, end - 1, -1) + 1 : end;
     const int cut = whole || from > first || to < end;
@@ -1330,12 +1337,14 @@ static void doubt(Cut *c) {
     blur(c->p, c->box[0], 3);
     for (int r = 0; r < H; r++) {
         const int row = r * W;
-        int next[W + 1], before = -1;
+        int next[W + 1], wall[W], before = -1;
         next[W] = -1;
-        for (int x = W - 1; x >= 0; x--) next[x] = c->known[row + x] > .5f ? x : next[x + 1];
+        /* In the first second nothing is known well yet, but where twice nobody has been anywhere near, that is the wall. */
+        for (int x = 0; x < W; x++) wall[x] = c->known[row + x] > .5f || (c->pictures < NOW && a.seen[row + x] > 1.5f && a.person[row + x] < .05f && c->box[0][row + x] < .01f);
+        for (int x = W - 1; x >= 0; x--) next[x] = wall[x] ? x : next[x + 1];
         for (int x = 0; x < W; x++) {
             const int i = row + x;
-            if (c->known[i] > .5f) before = x;
+            if (wall[x]) before = x;
             if (c->fresh[i] || c->p[i] < .1f) continue;
             const float light = c->local[i], yy = c->y[i] / light, u = full(c->cb[i], light) - blue, v = full(c->cr[i], light) - red;
             const float da = a.seen[i] > .5f ? fabsf(yy - a.y[i]) + 1.5f * (fabsf(u - a.cb[i]) + fabsf(v - a.cr[i])) : 999.f;
