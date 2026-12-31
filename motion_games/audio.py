@@ -1,5 +1,6 @@
 """Plays the sounds and music in ``assets/audio`` (made by scripts/build_audio.py)."""
 
+import contextlib
 import logging
 import os
 from pathlib import Path
@@ -17,12 +18,14 @@ RATE, BUFFER, VOICES = 44100, 1024, 24
 REPEAT = 0.045          # seconds before the same sound may start again
 MUSIC_LEVEL = 0.42
 FADE = 0.7
-PATIENCE = 4.0         # seconds for another process to try an output. It has to start Python and pygame first
+PATIENCE = 6.0         # seconds for another process to try an output. It has to start Python and pygame first, while the games load
 TRY = f"import os, pygame; pygame.mixer.init({RATE}, -16, 2, {BUFFER}); os._exit(0)"
 
 
 class SoundEngine:
     """Everything here is quick to call: files load in the background, music is streamed."""
+
+    _trial = None       # when another process began to try PipeWire, and that process
 
     def __init__(self, enabled=True):
         self.enabled, self.music_on, self.volume = enabled, True, 0.8
@@ -37,12 +40,20 @@ class SoundEngine:
     def _outputs():
         """The ways to the loudspeakers, the best one first. None is what SDL would choose by itself."""
         wanted = os.environ.get("SDL_AUDIODRIVER")
-        # On Linux SDL might choose PipeWire by itself, and that way needs a look first.
-        usual = ("alsa", "pulseaudio", "pipewire") if sys.platform.startswith("linux") else (None,)
+        # PipeWire first: over ALSA it takes a fifth of a core more on a Raspberry Pi 3, and SDL looks for new devices every five seconds.
+        usual = ("pipewire", "alsa", "pulseaudio") if sys.platform.startswith("linux") else (None,)
         return list(dict.fromkeys((*((wanted,) if wanted else ()), *usual)))
 
-    @staticmethod
-    def _answers(driver):
+    @classmethod
+    def look_ahead(cls):
+        """Begin to try the first way, if it needs that. Everything else can load in the meantime."""
+        if cls._outputs()[0] == "pipewire" and cls._trial is None:
+            with contextlib.suppress(OSError):
+                cls._trial = time.monotonic(), subprocess.Popen([sys.executable, "-c", TRY], env={**os.environ, "SDL_AUDIODRIVER": "pipewire"},
+                                                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    @classmethod
+    def _answers(cls, driver):
         """Whether this way can be opened without waiting for ever.
 
         The PipeWire driver of SDL 2 waits without end for an output that takes no sound, when it opens and again when it
@@ -50,10 +61,15 @@ class SoundEngine:
         """
         if driver != "pipewire":
             return True
+        cls.look_ahead()
+        if cls._trial is None:
+            return False
+        (began, trial), cls._trial = cls._trial, None
         try:
-            return subprocess.run([sys.executable, "-c", TRY], env={**os.environ, "SDL_AUDIODRIVER": driver}, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL, timeout=PATIENCE, check=False).returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
+            return trial.wait(max(0.1, began + PATIENCE - time.monotonic())) == 0
+        except subprocess.TimeoutExpired:
+            trial.kill()
+            trial.wait()
             return False
 
     @classmethod

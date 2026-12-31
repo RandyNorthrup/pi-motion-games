@@ -3,7 +3,6 @@
   "about": "Games and worlds for floors and walls",
   "cover": "docs/cover.jpg",
   "command": ["python3", "-u", "-m", "motion_games.app"],
-  "environment": {"SDL_AUDIODRIVER": "alsa"},
   "handover": true,
   "colors": {"ground": "#1b1040", "accent": "#ffa6e2"},
   "controls": {"way": "", "menu": true, "buttons": {"b": "Menu"}},

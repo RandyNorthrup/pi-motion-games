@@ -4,6 +4,7 @@
 import argparse
 from collections import deque
 import contextlib
+import ctypes
 import gc
 import logging
 import math
@@ -54,6 +55,7 @@ MENU = "menu"
 MENU_REST = 30          # seconds without anybody until the program goes on from the menu
 RESULT = 5              # seconds to look at a result before the next one takes over
 BY_HAND = 300           # seconds after a touch or a controller during which nobody misses the camera
+LAST = 3                # seconds in which the sound can be closed at the end
 HALF_RATE = 0.024       # seconds between two changes of the field by hand: every second frame, as with a camera
 # Seconds without a sign of the player until the remote is free: with its page open on a phone, and without.
 PATIENCE_MENU, PATIENCE_GAME, PATIENCE_SCENE, PATIENCE_BLIND = (60, 30), (120, 60), (300, 90), (600, 300)
@@ -454,6 +456,27 @@ def take_display():
             line.recv(1)
 
 
+class Alarm(ctypes.Structure):
+    """``struct sigevent`` of the C library, for a function that it calls in a thread of its own."""
+
+    _fields_ = (("value", ctypes.c_void_p), ("signal", ctypes.c_int), ("how", ctypes.c_int), ("function", ctypes.c_void_p),
+                ("attributes", ctypes.c_void_p), ("rest", ctypes.c_byte * 64))
+    THREAD = 2
+
+
+def leave():
+    """Close everything, the display first. SDL can wait without end for a sound output that takes nothing any more, and nothing in Python
+    gets through to it then. But the home screen waits for this program, and would report an error if a signal ended it. So the C library
+    does it after a while."""
+    pygame.display.quit()
+    if sys.platform.startswith("linux"):
+        libc, timer = ctypes.CDLL(None), ctypes.c_void_p()
+        alarm = Alarm(None, 0, Alarm.THREAD, ctypes.cast(libc._exit, ctypes.c_void_p))
+        if libc.timer_create(time.CLOCK_MONOTONIC, ctypes.byref(alarm), ctypes.byref(timer)) == 0:
+            libc.timer_settime(timer, 0, (ctypes.c_long * 4)(0, 0, LAST, 0), None)
+    pygame.quit()
+
+
 def main(arguments=None):
     parser = argparse.ArgumentParser(description="Interactive projections for walls and floors")
     parser.add_argument("--demo", type=int, metavar="PLAYERS", help="simulate players instead of using a camera")
@@ -461,6 +484,7 @@ def main(arguments=None):
     parser.add_argument("--hidden", action="store_true", help="draw without a window")
     options = parser.parse_args(arguments)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    SoundEngine.look_ahead()
     studio = Studio(SCENES)
 
     def stop(_signal, _frame):
@@ -523,7 +547,7 @@ def main(arguments=None):
     server.shutdown()
     studio.save()
     vision.join(timeout=4.0)
-    pygame.quit()
+    leave()
 
 
 if __name__ == "__main__":
