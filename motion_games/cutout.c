@@ -729,6 +729,7 @@ typedef struct {
     uint8_t woken[N];                       /* here is something that has begun to move at a thing, and still touches it */
     uint8_t news[N];                        /* here is something else than the room */
     float answer[N];                        /* what the network says now, without its former opinion */
+    uint8_t looked[N], fresh[N];                       /* 1 where ``p`` is what the network says of this very picture */
     int gap[GAPS], gaps;                    /* places between a sleeve and a hand that look like a shadow */
     float gap_is[GAPS];
     int upset;                              /* in how many pictures in a row the room does not fit */
@@ -841,8 +842,9 @@ static int wake(Cut *c, int many, uint8_t *in) {
 
 /* Has something moved in the ``many`` places of ``todo``, in ``moves`` of them, that has not moved in the whole picture? If the
  * light goes on or off, something changes everywhere. But whoever stands close to the camera and swings both arms also
- * uncovers a lot of the room, so only what is further away than that counts for the rest. */
-static int moves_alone(const Cut *c, int many, int moves) {
+ * uncovers a lot of the room, so only what is further away than that counts for the rest. And in a game everybody moves at the same
+ * time: where others are, and right beside them, nothing speaks against somebody new. */
+static int moves_alone(const Cut *c, int many, int moves, const uint8_t *in) {
     int left = W, right = 0, top = H, rest = 0, others = 0;
     if (moves * 20 <= many) return 0;
     for (int next = 0; next < many; next++) {
@@ -850,7 +852,7 @@ static int moves_alone(const Cut *c, int many, int moves) {
         left = x < left ? x : left; right = x > right ? x : right; top = y < top ? y : top;
     }
     left -= ARM / 2; right += ARM / 2; top -= ARM / 3;
-    for (int r = 0; r < H; r++) for (int x = 0; x < W; x++) if (r < top || x < left || x > right) { rest++; others += c->still[r * W + x] < NOW; }
+    for (int r = 0; r < H; r++) for (int x = 0; x < W; x++) if ((r < top || x < left || x > right) && !(in[r * W + x] | in[r * W + x - 3] | in[r * W + x + 3] | in[r * W + x - 6] | in[r * W + x + 6])) { rest++; others += c->still[r * W + x] < NOW; }
     if (rest < N / 10) return moves * 4 > many;
     return moves * (long)rest > 3L * others * many;
 }
@@ -877,7 +879,7 @@ static void find_things(Cut *c) {
                 if (k >= 0 && k < N && in[k] == 1) { in[k] = 2; c->todo[many++] = k; }
             }
         }
-        const int living = alive * 4 >= many || c->restless > 5 || moves_alone(c, many, moves);
+        const int living = alive * 4 >= many || c->restless > 5 || moves_alone(c, many, moves, in);
         for (int next = 0; next < many; next++) in[c->todo[next]] = living ? 4 : 2;
         if (living && (awake || alive * 4 < many) && wake(c, many, in)) for (int next = 0; next < many; next++) woken[c->todo[next]] = 1;
         if (living || moved * 100 > many || first * 10 < many * 9) continue;
@@ -1062,8 +1064,10 @@ static void compare(Cut *c) {
         const float share_b = pick(above(nb, 3.5f), pick(above(nb, 9.5f), .05f, .14f), pick(above(nb, .5f), .35f, 1.f)) * in_b;
         const float ay2 = ay + (yy - ay) * share_a, au2 = au + (u - au) * share_a, av2 = av + (v - av) * share_a, as2 = least(na + in_a, 250.f);
         const float by2 = by + (yy - by) * share_b, bu2 = bu + (u - bu) * share_b, bv2 = bv + (v - bv) * share_b, bs2 = least(nb + in_b, 250.f);
-        const float ap1 = most(ap, 0.f), ap2 = pick(above(0.f, ap) * above(na, .5f), ap, ap1 + (person - ap1) * learn * least(share_a, pick(above(na, 25.f), .03f, 1.f)));
-        const float bp1 = most(bp, 0.f), bp2 = pick(above(0.f, bp) * above(nb, .5f), bp, bp1 + (person - bp1) * learn * least(share_b, pick(above(nb, 25.f), .03f, 1.f)));
+        const float ap1 = most(ap, 0.f), ap2 = pick(above(0.f, ap) * above(na, .5f), ap, ap1 + (person - ap1) * learn * most((float)c->fresh[i], pick(above(.5f, na), 1.f, (float)c->looked[i])) * least(share_a, pick(above(na, 25.f), .03f, 1.f)));
+        /* What has a new look here is told by nobody but the network itself. */
+        const float seen_now = (float)c->looked[i], fresh = (float)c->fresh[i], new_b = in_b * above(.5f, nb), told = pick(fresh, person, pick(seen_now, c->answer[i], .5f));
+        const float bp1 = most(bp, 0.f), bp2 = pick(above(0.f, bp) * above(nb, .5f), bp, pick(new_b, told, bp1 + (person - bp1) * learn * most(fresh, seen_now) * least(share_b, pick(above(nb, 25.f), .03f, 1.f))));
         const float af2 = pick(in_a * above(.5f, na), start, af), bf2 = pick(in_b * above(.5f, nb), start, bf);
         /* The view with less of a person is the room. A thing that has been moved belongs to the room after a moment. */
         const float turn = most(above(bs2, 5.5f) * above(ap2 - .1f, bp2), above(bs2, 45.f) * above(.1f, bp2) * in_b);
@@ -1302,13 +1306,56 @@ static void adopt(Cut *c, const uint8_t *found) {
     /* If somebody is gone at once, the network has probably overlooked them. It gets some more tries. */
     if (!cut) c->lost = again * 2 < people ? c->lost + 1 : 0;
     memcpy(c->answer, c->p, sizeof c->answer);
+    memset(c->looked, 0, sizeof c->looked);
+    memset(c->fresh, 0, sizeof c->fresh);
     const int keep = whole || (c->lost > 0 && c->lost <= TRIES && !c->upset);
     for (int r = 0; r < H; r++) for (int x = first; x < end; x++) {
         const int i = r * W + x;
         const float now = (found[i] - 1) * (1.f / 254);
         c->p[i] = keep || x < from || x >= to ? most(now, c->p[i] * .9f) : now;
         c->answer[i] = now;
+        c->looked[i] = 1;
+        c->fresh[i] = !(keep || x < from || x >= to) || now >= c->p[i];
         if (now > .6f) c->recent[i] = PATIENCE + 1;
+    }
+}
+
+/* Often the last opinion of the network has to do: it looks at two groups of people in turns, and what it overlooks from far away it
+ * may have seen before. But an arm moves on, and the wall behind it must not be taken for the arm. So an old opinion counts no more
+ * than what is known of the look that the place has now. If it has a new one, that may be the room, which nobody has seen behind
+ * this person so far. It goes on in a straight line between the next places to the left and to the right where it is known. */
+static void doubt(Cut *c) {
+    const View a = c->empty, b = c->other;
+    const float calm = 1.f / most(1.f, c->noise / 2.5f), blue = c->shift[0], red = c->shift[1];
+    blur(c->p, c->box[0], 3);
+    for (int r = 0; r < H; r++) {
+        const int row = r * W;
+        int next[W + 1], before = -1;
+        next[W] = -1;
+        for (int x = W - 1; x >= 0; x--) next[x] = c->known[row + x] > .5f ? x : next[x + 1];
+        for (int x = 0; x < W; x++) {
+            const int i = row + x;
+            if (c->known[i] > .5f) before = x;
+            if (c->fresh[i] || c->p[i] < .1f) continue;
+            const float light = c->local[i], yy = c->y[i] / light, u = full(c->cb[i], light) - blue, v = full(c->cr[i], light) - red;
+            const float da = a.seen[i] > .5f ? fabsf(yy - a.y[i]) + 1.5f * (fabsf(u - a.cb[i]) + fabsf(v - a.cr[i])) : 999.f;
+            const float db = b.seen[i] > .5f ? fabsf(yy - b.y[i]) + 1.5f * (fabsf(u - b.cb[i]) + fabsf(v - b.cr[i])) : 999.f;
+            float limit = least(da, db) * calm < 14.f ? most(da < db ? a.person[i] : b.person[i], 0.f) : 1.f;
+            /* The rim of somebody who steps aside: the network takes a little of the wall for them, so the wall has been a person here too. */
+            const int left = before < 0 ? next[x] : before, right = next[x] < 0 ? before : next[x];
+            if (left >= 0 && limit > 0.f && c->box[0][i] < .9f) {
+                const float share = right > left ? (float)(x - left) / (right - left) : 0.f;
+                const int l = row + left, q = row + right;
+                const float dy = yy - a.y[l] - (a.y[q] - a.y[l]) * share;
+                const float dc = fabsf(u - a.cb[l] - (a.cb[q] - a.cb[l]) * share) + fabsf(v - a.cr[l] - (a.cr[q] - a.cr[l]) * share);
+                /* A shadow has the color of the wall too. */
+                const float off = (dc * calm < 7.f && dy < 0.f && dy > -.3f * yy ? 0.f : fabsf(dy)) + 1.5f * dc;
+                if (off * calm < 14.f) limit = 0.f;
+            }
+            const float now = c->looked[i] ? c->answer[i] : 0.f;
+            c->p[i] = most(now, least(c->p[i], limit));
+            if (limit < .5f) c->answer[i] = least(c->answer[i], c->p[i]);
+        }
     }
 }
 
@@ -1471,6 +1518,7 @@ API int cut_look(Cut *c, const uint8_t *y, const uint8_t *cb, const uint8_t *cr,
         colors += w / 2 * 2;
     }
     adopt(c, found);
+    doubt(c);
     if (!c->pictures) for (int i = 0; i < N; i++) { c->before[i] = c->anchor[i] = c->y[i]; c->still[i] = NOW; c->sum[i] = -6.f; }
     c->pictures++;
     compare(c);

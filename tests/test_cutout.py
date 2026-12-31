@@ -254,6 +254,25 @@ def test_light_and_a_bumped_camera_do_not_bring_back_the_room():
     assert max(room for _, room in bumped[10:]) < 20 and min(share for share, _ in bumped[10:]) > 0.9
 
 
+def swinging(t, x, tall, feet, phase):
+    """Somebody who swings both arms up and down, as fast as people do in a game."""
+    angle, high = 1.25 * np.sin(t * 0.9 + phase), feet - tall * 0.8
+    hands = tuple((x + side * tall * (0.1 + 0.4 * np.cos(angle)), high - tall * 0.4 * np.sin(angle)) for side in (-1, 1))
+    return {"x": x + 8 * np.sin(t / 7 + phase), "feet": feet, "tall": tall, "hands": hands}
+
+
+@pytest.mark.parametrize("many", [2, 4])
+def test_swinging_arms_leave_nothing_of_the_wall_behind_from_the_first_second_on(many):
+    """Nobody has ever seen the wall behind them. The network looks at two people in turns, and at four from far away."""
+    wall = np.empty((HIGH, WIDE, 3), np.uint8)
+    wall[:] = np.linspace((196, 204, 208), (168, 180, 186), WIDE)
+    film, wide, tall = Film(wall), WIDE / many, 300 if many == 2 else 330
+    shown = [film.show(*(swinging(t, wide * (k + 0.5), tall, 355, k * 1.7) for k in range(many))) for t in range(75)]
+    whole, wrong = np.array(shown).T
+    assert whole[12:].min() > 0.9, "everybody is there within a second, although all of them move at the same time"
+    assert wrong[15:].mean() < 5, "without the repair it was the wall in 170 to 270 of 9216 places around four people"
+
+
 def test_two_small_players_far_apart_are_both_there():
     film = Film()
     for _ in range(20):
