@@ -528,6 +528,9 @@ class CrabBeach(Scene):
     description = "Waves roll in, crabs scuttle off sideways, footprints wash away and baby turtles race for the sea."
     accent = (255, 176, 92)
     music = "water"
+    # Five turtles and nine crabs: how wide they are, and where their shadow is and how large.
+    WIDE = np.array([92] * 5 + [124] * 9, np.float32)
+    LOW = np.array([(5, 8, 84, 70)] * 5 + [(6, 12, 118, 92)] * 9, np.float32).T
 
     def build(self):
         self.bg, self.noise = self.gfx.backdrop("beach"), self.gfx.image("noise.png", repeat=True)
@@ -546,6 +549,8 @@ class CrabBeach(Scene):
         self.prints = np.zeros((60, 4), np.float32)  # x, y, direction, seconds left
         self.print_next, self.print_wait = 0, 0.0
         self.edge = self.wet = 0.25
+        self.waves, self.faded_at, self.half = 0, 0.0, 0
+        self.swim = np.zeros(14, bool)
         self.home = 0
         self.aside, self.behind, self.shown = Aside(9), Aside(5), Aside(9)
         self.felt = self.helped = self.kept_shells = self.kept_prints = None
@@ -559,15 +564,21 @@ class CrabBeach(Scene):
         shore = self.edge * H
         crabs = self.crabs
         if room.news or self.felt is None:
-            self.felt = *f.push(crabs.x, crabs.y), f.near(crabs.x, crabs.y)
+            near, px, py, *_ = f.feel(crabs.x, crabs.y)
+            self.felt = px * 7000, py * 5200, near > 0.22
             self.helped = f.near(self.turtles.x, self.turtles.y) > 0.25
-        px, py, near = self.felt
-        self.scared = np.where(near > 0.22, 1.2, self.scared - dt)
-        run = self.scared > 0
-        sx, sy, _ = crabs.spread(110)
-        aside = np.sign(np.sin(self.age * 0.35 + crabs.phase * 5))
-        crabs.steer(dt, px * 7000 + aside * 90 + sx * 300, py * 5200 + sy * 300 + np.maximum(0, shore + 60 - crabs.y) * 12,
-                    top=np.where(run, 520, 46), low=np.where(run, 260, 6), turn=14, drag=1.0)
+        # Everybody moves in each picture. Crabs take a new course in one, turtles in the next.
+        self.half = 1 - self.half
+        if self.half:
+            px, py, close = self.felt
+            self.scared = np.where(close, 1.2, self.scared - 2 * dt)
+            run = self.scared > 0
+            sx, sy, _ = crabs.spread(110)
+            aside = np.where(np.sin(self.age * 0.35 + crabs.phase * 5) > 0, 90, -90)
+            pace = {"top": np.where(run, 520, 46), "low": np.where(run, 260, 6)} if run.any() else {"top": 46, "low": 6}
+            self.course = px + aside + sx * 300, py + sy * 300 + np.maximum(0, shore + 60 - crabs.y) * 12, pace
+        push_x, push_y, pace = self.course
+        crabs.steer(dt, push_x, push_y, **pace, turn=14, drag=1.0)
         self.aside.lead(dt, room.bodies, crabs.x, crabs.y, 118, speeds=(crabs.vx, crabs.vy), area=(70, shore + 40, W - 70, H - 60))
         crabs.y = np.maximum(crabs.y, shore - 20)
         crabs.phase += dt * np.hypot(crabs.vx, crabs.vy) * 0.11
@@ -593,13 +604,17 @@ class CrabBeach(Scene):
 
     def _turtles(self, dt, shore, bodies):
         t, rng = self.turtles, self.rng
-        t.vx = np.sin(self.age * 0.8 + t.phase * 4) * 16
-        t.vy = np.where(t.y < shore, -90, np.where(self.helped, -74, -34)) * (0.7 + 0.3 * np.sin(self.age * 5 + t.phase * 3))
-        t.x += t.vx * dt
-        t.y += t.vy * dt
-        self.behind.lead(dt, bodies, t.x, t.y, 88, speeds=(t.vx, t.vy), only=(t.y < H) & (t.y > shore - 100))
-        t.heading = np.arctan2(t.vy, t.vx)
-        for i in np.flatnonzero(t.y < shore - 130):
+        x, y = t.places
+        if not self.half:
+            t.vx = np.sin(self.age * 0.8 + t.phase * 4) * 16
+            t.vy = np.where(y < shore, -90, np.where(self.helped, -74, -34)) * (0.7 + 0.3 * np.sin(self.age * 5 + t.phase * 3))
+        t.places += t.ways * dt
+        self.behind.lead(dt, bodies, x, y, 88, speeds=t.ways, only=(y < H) & (y > shore - 100))
+        if not self.half:
+            t.heading = np.arctan2(t.vy, t.vx)
+        if y.min() > shore - 130:
+            return
+        for i in np.flatnonzero(y < shore - 130):
             self.home += 1
             self.fx.word("Home!", t.x[i], max(110, t.y[i]), GREEN, 50)
             self.fx.burst(t.x[i], t.y[i], WHITE, 16, 260, 30)
@@ -617,13 +632,18 @@ class CrabBeach(Scene):
                 self.prints[self.print_next] = x[i] * 8 + 4, y[i] * 8 + 4, math.atan2(fy, fx) + math.pi / 2, 14.0
                 self.print_next = (self.print_next + 1) % len(self.prints)
                 self.kept_prints = None
-        self.prints[:, 3] -= np.where(self.prints[:, 1] < shore, 12 * dt, dt)
+        if self.age - self.faded_at > 0.1:  # they are not drawn anew more often either
+            self.prints[:, 3] -= np.where(self.prints[:, 1] < shore, 12, 1) * (self.age - self.faded_at)
+            self.faded_at = self.age
 
     def draw(self, room):
         at, t = _ALONG, self.age
-        bumps = 0.034 * np.sin(at * 7 + t * 0.13) + 0.02 * np.sin(at * 17 - t * 0.21 + 1.3) + 0.01 * np.sin(at * 41 + t * 0.4)
-        self.line.update(((bumps * 5 + 0.5) * 255).astype(np.uint8)[None])
-        cut = min(1.0, max(self.edge, self.wet) + bumps.max() + 0.03)  # sand further down never gets wet
+        if self.waves % 4 == 0:  # it changes by less than a pixel in this time
+            bumps = 0.034 * np.sin(at * 7 + t * 0.13) + 0.02 * np.sin(at * 17 - t * 0.21 + 1.3) + 0.01 * np.sin(at * 41 + t * 0.4)
+            self.line.update(((bumps * 5 + 0.5) * 255).astype(np.uint8)[None])
+            self.crest = float(bumps.max())
+        self.waves += 1
+        cut = min(1.0, max(self.edge, self.wet) + self.crest + 0.03)  # sand further down never gets wet
         self.ren.fullscreen(self.shader, self.bg, self.noise, self.line, rows=(0.0, cut), u_time=t % 1000, u_edge=self.edge, u_wet=self.wet)
         self.ren.backdrop(self.bg, rows=(cut, 1.0))
         self.mirror(room)
@@ -636,13 +656,14 @@ class CrabBeach(Scene):
             self.kept_shells = self.ren.keep(self._draw_shells)
         else:
             self.ren.repeat(self.kept_shells)
-        t, c, shadow = self.turtles, self.crabs, self.gfx.shadow
-        swim = t.y < self.edge * H
-        self.ren.sprites(shadow, t.x + 5, t.y + 8, 84, 70, color=(70, 36, 8), alpha=np.where(swim, 0.12, 0.4))
-        self.things.draw(4 + ((self.age * 6 + t.phase) % 4).astype(int), t.x, t.y, 92, angle=t.heading, alpha=np.where(swim, 0.75, 1.0))
-        self.ren.sprites(shadow, c.x + 6, c.y + 12, 118, 92, color=(70, 36, 8), alpha=0.4)
+        # Turtles and crabs together: two groups of images are much less work than 28 single ones.
+        t, c = self.turtles, self.crabs
+        x, y = np.concatenate((t.places, c.places), 1)
+        self.swim[:t.count] = t.y < self.edge * H
+        self.ren.sprites(self.gfx.shadow, x + self.LOW[0], y + self.LOW[1], self.LOW[2], self.LOW[3], color=(70, 36, 8), alpha=np.where(self.swim, 0.12, 0.4))
         # Crabs run sideways: the body stays square to the way they go.
-        self.things.draw((c.phase % 4).astype(int), c.x, c.y, 124, angle=c.heading + math.pi / 2)
+        self.things.draw(np.concatenate((4 + (self.age * 6 + t.phase) % 4, c.phase % 4)).astype(np.intp), x, y, self.WIDE,
+                         angle=np.concatenate((t.heading, c.heading + math.pi / 2)), alpha=np.where(self.swim, 0.75, 1.0))
 
     def _draw_prints(self):
         seen = np.flatnonzero(self.prints[:, 3] > 0)

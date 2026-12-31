@@ -113,6 +113,21 @@ def test_a_thing_that_begins_anew_elsewhere_forgets_its_way():
     assert (x[0], y[0]) == (1100, 200)
 
 
+@pytest.mark.parametrize("empty", [0, 30])
+def test_not_all_kinds_of_things_look_in_the_same_picture(monkeypatch, empty):
+    """A Raspberry Pi 3 needs milliseconds for each look, and a picture has only 16 of them."""
+    looks, look = [], Aside._look
+    monkeypatch.setattr(Aside, "_look", lambda aside, *how: (looks.append(frame), look(aside, *how)))
+    kinds = [(Aside(4), np.linspace(100, 1100, 4), np.full(4, 400.0)) for _ in range(5)]
+    for frame in range(120):
+        for aside, x, y in kinds:
+            aside.lead(DT, Bodies() if frame < empty else somebody(640), x, y, 110)
+    many = np.bincount(looks, minlength=120)
+    if empty:
+        assert many[:empty].sum() == 0 and many[empty] == 5, "all of them as soon as somebody comes"
+    assert many[empty + 1:].max() == 1 and many[empty + 1:].sum() > 70, "and then in turns"
+
+
 # -- things that move by themselves ---------------------------------------------------------------
 def test_a_fish_swims_around_somebody():
     bodies, aside = somebody(640), Aside(1)
@@ -133,6 +148,21 @@ def test_a_fish_swims_around_somebody():
     for _ in range(60):
         bodies.around(DT, x, y, vx, vy, 60)
     assert x[0] < 505
+
+
+def test_making_room_is_an_even_movement_although_it_is_worked_out_only_in_every_second_picture(monkeypatch):
+    asked, around = [], Bodies.around
+    monkeypatch.setattr(Bodies, "around", lambda bodies, *how: (asked.append(1), around(bodies, *how))[1])
+    bodies, aside = somebody(640), Aside(1)
+    x, y, vx, vy = np.array([[545.0], [420.0], [0.0], [0.0]])
+    way = [x[0]]
+    for _ in range(40):
+        aside.lead(DT, bodies, x, y, 120, speeds=(vx, vy))
+        way.append(x[0])
+    steps = -np.diff(way)
+    assert len(asked) == 20
+    moving = steps[2:12]
+    assert way[0] - way[-1] > 30 and moving.min() > 0.1 * moving.max(), "no stop in every second picture"
 
 
 def test_whoever_steps_in_front_of_a_fish_sends_it_out():

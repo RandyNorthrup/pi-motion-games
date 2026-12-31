@@ -493,35 +493,41 @@ class Flock:
     """Moving creatures as arrays, with the steering rules several scenes share."""
 
     def __init__(self, count, rng, *, speed=90.0, margin=60.0):
-        self.x, self.y = rng.uniform(80, W - 80, count).astype(np.float32), rng.uniform(80, H - 80, count).astype(np.float32)
+        # Both directions in one array: for so few creatures each step takes as long as for thousands, so half as many are twice as quick.
+        self.places = np.array((rng.uniform(80, W - 80, count), rng.uniform(80, H - 80, count)), np.float32)
         self.heading = rng.uniform(-math.pi, math.pi, count).astype(np.float32)
-        self.vx, self.vy = np.cos(self.heading) * speed, np.sin(self.heading) * speed
+        self.ways = np.array((np.cos(self.heading), np.sin(self.heading)), np.float32) * speed
         self.phase = rng.uniform(0, TAU, count).astype(np.float32)
         self.speed, self.margin, self.rng = speed, margin, rng
         self.count = count
+        self._far = np.array(((W - margin,), (H - margin,)), np.float32)
+        self._itself = np.eye(count, dtype=np.float32) * 1e6
+
+    x = property(lambda self: self.places[0], lambda self, value: np.copyto(self.places[0], value, "unsafe"))
+    y = property(lambda self: self.places[1], lambda self, value: np.copyto(self.places[1], value, "unsafe"))
+    vx = property(lambda self: self.ways[0], lambda self, value: np.copyto(self.ways[0], value, "unsafe"))
+    vy = property(lambda self: self.ways[1], lambda self, value: np.copyto(self.ways[1], value, "unsafe"))
 
     def spread(self, distance):
         """Unit-scale push away from close neighbors, plus the pair distances."""
-        dx, dy = self.x[:, None] - self.x, self.y[:, None] - self.y
-        d = np.hypot(dx, dy) + np.eye(self.count, dtype=np.float32) * 1e6
-        weight = np.maximum(0, 1 - d / distance) / np.maximum(d, 1)
-        return (dx * weight).sum(1), (dy * weight).sum(1), d
+        away = self.places[:, :, None] - self.places[:, None]
+        d = np.hypot(away[0], away[1]) + self._itself
+        push = np.add.reduce(away * np.maximum(0, 1 / np.maximum(d, 1) - 1 / distance), 2)
+        return push[0], push[1], d
 
     def steer(self, dt, ax, ay, *, top=None, low=None, turn=9.0, edge=700.0, drag=0.0):
         """Accelerate, stay on screen, keep speeds within limits, and turn the body smoothly."""
-        m = self.margin
-        ax = ax + edge / m * (np.minimum(np.maximum(self.x, m), W - m) - self.x)
-        ay = ay + edge / m * (np.minimum(np.maximum(self.y, m), H - m) - self.y)
-        keep = max(0.0, 1 - drag * dt)
-        self.vx = self.vx * keep + ax * dt
-        self.vy = self.vy * keep + ay * dt
-        pace = np.hypot(self.vx, self.vy) + 1e-3
+        places, ways = self.places, self.ways
+        pull = (np.minimum(np.maximum(places, self.margin), self._far) - places) * (edge / self.margin)
+        pull[0] += ax
+        pull[1] += ay
+        ways *= max(0.0, 1 - drag * dt)
+        ways += pull * dt
+        pace = np.hypot(ways[0], ways[1]) + 1e-3
         limited = np.minimum(np.maximum(pace, self.speed * 0.5 if low is None else low), self.speed if top is None else top)
-        self.vx *= limited / pace
-        self.vy *= limited / pace
-        self.x += self.vx * dt
-        self.y += self.vy * dt
-        want = np.arctan2(self.vy, self.vx)
+        ways *= limited / pace
+        places += ways * dt
+        want = np.arctan2(ways[1], ways[0])
         delta = (want - self.heading + math.pi) % TAU - math.pi
         self.heading += delta * np.where(limited > 6, min(1.0, turn * dt), 0)
         return limited

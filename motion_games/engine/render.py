@@ -472,14 +472,18 @@ class Renderer:
                 self._quad_rows[first:first + len(rows)] = rows
 
     def points(self, tex, x, y, size, *, color=_WHITE, alpha=1.0, additive=1.0):
-        """Draw unrotated square particles. This is the cheapest path on the Pi."""
+        """Draw unrotated square particles. This is the cheapest path on the Pi.
+
+        ``color`` may be the result of an earlier ``tint``, which then includes the transparency.
+        """
         n = len(x)
         first = self._reserve(_POINTS, tex.whole.name, n) if n else None
         if first is None:
             return
         v = self._point_floats[first:first + n]
         v[:, 0], v[:, 1], v[:, 2] = x, y, size
-        self._point_colors[first:first + n] = self.tint(n, color, alpha, additive)
+        ready = isinstance(color, np.ndarray) and color.dtype == np.uint32
+        self._point_colors[first:first + n] = color if ready else self.tint(n, color, alpha, additive)
 
     def patches(self, tex, x, y, shape, color, alpha=1.0, scale=1.0):
         """Draw a fixed group of quads around (x, y), from an (n, 4, 4) array of corners (x, y, u, v).

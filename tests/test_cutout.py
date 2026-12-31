@@ -521,7 +521,9 @@ def test_the_camera_process_works_out_what_people_hide_and_the_game_only_takes_i
     people = studio.latest_people
     alone.see(People(people.picture, people.place, people.stamp, flip=flip, part=people.part))
     assert alone.here and np.array_equal(alone.mask, bodies.mask) and np.array_equal(alone.far(x, y), before)
-    assert np.allclose(alone._way, bodies._way, atol=1e-5) and bodies._way.flags.aligned, "a Raspberry Pi is slow with numbers at odd places"
+    for name in ("_far", "_way_x", "_way_y"):
+        own, ready = getattr(alone, name), getattr(bodies, name)
+        assert np.allclose(own, ready, atol=1e-5) and ready.flags.aligned, "a Raspberry Pi is slow with numbers at odd places"
     for ready, own in zip(people.cells, cells(people.picture["edges"], flip, 0.7), strict=True):
         assert np.array_equal(ready, own)
 
