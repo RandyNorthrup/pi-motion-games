@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import threading
 import time
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -11,6 +12,7 @@ import pytest
 
 from motion_games import cutout, vision
 from motion_games.app import GONE, UNSEEN, Show
+from motion_games.bodies import Bodies
 from motion_games.cutout import HIGH, PICTURE, SMALL_H, SMALL_W, SOMEBODY, WIDE, Cutout, CutoutError, Decoder, fit, split
 from motion_games.engine.field import Field
 from motion_games.framing import CLOSEST, WHOLE, Framing, Part, cells
@@ -476,6 +478,33 @@ def test_only_people_touch_things_and_the_switch_shows_the_room(studio, monkeypa
         worker.running = False
         engine.join(5)
     assert not engine.is_alive()
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_the_camera_process_works_out_what_people_hide_and_the_game_only_takes_it(studio, monkeypatch, flip):
+    film, sent = Film(), []
+    bridge = VisionProcess(studio)
+    worker = _WorkerState(bridge._shared, SimpleNamespace(send=sent.append))
+    bodies, x, y = Bodies(), *np.meshgrid(np.arange(8, 1280, 16), np.arange(8, 720, 16))
+    for t in range(12):
+        paper = worker.paper()
+        place = film.engine.look(split(film.picture(waving(t, x=150 + 20 * t))[0]), paper)
+        worker.show_people(place=place, part=Part(0.1, 0.2, 0.7), stamp=5.0 + t, flip=flip, levels=(0.0, 1.0, 1.0), calm=1.0)
+    alone, before = Bodies(), None
+    with monkeypatch.context() as patch:
+        patch.setattr("motion_games.bodies.survey", lambda *_args: pytest.fail("the game has no time for that"))
+        for kind, value in sent[-8:]:                   # the last four pictures are still there
+            bridge._receive(kind, dict(value))
+            bodies.see(studio.latest_people)
+            if kind == "people":                        # they are on the display before anybody knows what they hide
+                assert before is None or np.array_equal(bodies.far(x, y), before)
+            before = bodies.far(x, y).copy()
+    people = studio.latest_people
+    alone.see(People(people.picture, people.place, people.stamp, flip=flip, part=people.part))
+    assert alone.here and np.array_equal(alone.mask, bodies.mask) and np.array_equal(alone.far(x, y), before)
+    assert np.allclose(alone._way, bodies._way, atol=1e-5) and bodies._way.flags.aligned, "a Raspberry Pi is slow with numbers at odd places"
+    for ready, own in zip(people.cells, cells(people.picture["edges"], flip, 0.7), strict=True):
+        assert np.array_equal(ready, own)
 
 
 def test_simulated_players_have_a_hand_where_they_touch():

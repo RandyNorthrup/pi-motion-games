@@ -20,6 +20,7 @@ import numpy as np
 from .cutout import PICTURE
 from .engine.field import SHARED, Field
 from .engine.projection import H as SCENE_H, W as SCENE_W
+from .framing import ACROSS, DOWN, MAPS, cells, survey
 from .mirror import People
 from .vision import CAM_H, CAM_W, GRID_H, GRID_W, MotionBlob, VisionEngine
 
@@ -35,7 +36,8 @@ SCENE = np.dtype([("serial", "<i8"), ("stamp", "<f8"), ("rgb", "u1", (SCENE_H, S
 FRAME = np.dtype([
     ("field", SHARED), ("mirror", "u1", (GRID_H, GRID_W, 3)), ("camera", "u1", (CAM_H, CAM_W, 3)),
 ])
-LAYOUT = np.dtype([("scenes", SCENE, SCENE_SLOTS), ("frames", FRAME, FRAME_SLOTS), ("people", PICTURE, PEOPLE_SLOTS)])
+LAYOUT = np.dtype([("scenes", SCENE, SCENE_SLOTS), ("maps", MAPS, PEOPLE_SLOTS), ("frames", FRAME, FRAME_SLOTS),
+                   ("people", PICTURE, PEOPLE_SLOTS)])
 
 
 class _WorkerState(SimpleNamespace):
@@ -95,8 +97,18 @@ class _WorkerState(SimpleNamespace):
         return self._shared["people"][self._paper]
 
     def show_people(self, **facts):
-        """The last ``paper`` is finished. It goes to the display at once and does not wait for the tracking."""
-        self.send("people", {"slot": self._paper, **facts})
+        """The last ``paper`` is finished. It goes to the display at once and does not wait for the tracking.
+
+        The game has hardly any time in a picture of the display, so what can be found out here is.
+        """
+        slot, there = self._paper, facts["place"] is not None
+        people = People(self._shared["people"][slot], **facts)
+        if there:
+            facts["cells"] = cells(people.picture["edges"], people.flip, people.part.size)
+        self.send("people", {"slot": slot, **facts})
+        if there:
+            survey(people.seen(ACROSS, DOWN), self._shared["maps"][slot])
+            self.send("maps", {"slot": slot, "stamp": people.stamp})
 
     def send(self, kind, value):
         with self._pipe_lock:
@@ -208,6 +220,12 @@ class VisionProcess(threading.Thread):
             with self.state.lock:
                 # The worker returns to this picture after three more, when the display has long copied it.
                 self.state.latest_people = People(picture, **value)
+            return
+        if kind == "maps":
+            with self.state.lock:
+                people = self.state.latest_people
+                if people is not None and people.stamp == value["stamp"]:
+                    people.maps = self._shared["maps"][value["slot"]]
             return
         frame = self._shared["frames"][value["slot"]]
         present = value["present"]

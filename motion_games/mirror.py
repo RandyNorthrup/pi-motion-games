@@ -8,6 +8,7 @@ room shown, as a pale picture over the scene.
 from dataclasses import dataclass
 import time
 
+import cv2
 import numpy as np
 
 from .cutout import HIGH, WIDE
@@ -123,7 +124,13 @@ class People:
     levels: tuple = (0.0, 1.0, 1.0)  # what makes them as rich in contrast as a scene: their black, a factor, and an exponent for the middle
     calm: float = 1.0          # less than 1 if the camera picture is noisy
     part: Part = WHOLE         # what the display shows of the camera picture
-    cells: tuple | None = None  # where that is, see ``framing.cells``. Without it the display looks for itself
+    cells: tuple | None = None  # the pieces of the display with something of them, see ``framing.cells``. Without them the display looks for itself
+    maps: np.ndarray | None = None  # what they hide, a ``framing.MAPS``. Whoever sends cells also sends this, a moment later
+
+    def seen(self, wide, high):
+        """Their mask as the display shows it, in this size."""
+        mask = self.part.cut(self.picture["edges"][..., 0], wide, high)
+        return cv2.flip(mask, 1) if self.flip else mask
 
 
 class Mirror:

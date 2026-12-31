@@ -8,9 +8,9 @@ takes the shortest way to where everybody sees it.
 import cv2
 import numpy as np
 
+from .framing import ACROSS, CELL, DOWN, MAPS, survey
 from .vision import SCREEN_H, SCREEN_W
 
-ACROSS, DOWN, CELL = 80, 45, 16.0  # the display in places of this size
 LOOK = 0.08              # seconds between two looks at what is hidden
 WAIT = 0.3               # seconds behind somebody until something goes. A hand that only passes leaves it alone
 CALM = 1.2               # seconds that its place has to be free until something comes back there
@@ -28,38 +28,29 @@ class Bodies:
     """Where on the display the people are who stand in front of the game."""
 
     def __init__(self):
-        self.stamp = None        # of the camera picture, or None if nobody is there
-        self.mask = np.zeros((DOWN, ACROSS), bool)
-        self._far = np.full((DOWN, ACROSS), 9999, np.float32)  # px from each place to the next body, below 0 inside of one
-        self._way = np.zeros((2, DOWN, ACROSS), np.float32)    # the direction out of there
-        self.places = self._far[1::2, 1::2].ravel()
-
-    @property
-    def here(self):
-        return self.stamp is not None
+        self.here, self.stamp = False, None  # the time of the camera picture
+        self._take(np.zeros((), MAPS))
 
     def see(self, people):
         """Take what the display shows: ``mirror.People``, or None if nobody stands in front of the game."""
         if people is None or people.place is None:
-            self.stamp = None
-        elif people.stamp != self.stamp:
-            mask = people.part.cut(people.picture["edges"][..., 0], ACROSS, DOWN)
-            self.show(mask[:, ::-1] if people.flip else mask, people.stamp)
+            self.here, self.stamp = False, None
+        elif people.stamp != self.stamp and people.maps is not None:
+            self.stamp = people.stamp
+            self._take(people.maps)
+        elif people.stamp != self.stamp and people.cells is None:  # otherwise the maps come in a moment, and the last ones are still good
+            self.stamp = people.stamp
+            self.show(people.seen(ACROSS, DOWN))
 
-    def show(self, mask, stamp=0.0):
-        """Take a mask of 0 to 255 in the size of the display."""
-        if mask.shape != (DOWN, ACROSS):
-            mask = cv2.resize(mask, (ACROSS, DOWN), interpolation=cv2.INTER_AREA)
-        body = cv2.compare(mask, 100, cv2.CMP_GE)
-        if not body.any():
-            self.stamp = None
-            return
-        self.mask = body > 0
-        self._far = (cv2.distanceTransform(~body, cv2.DIST_L2, 3) - cv2.distanceTransform(body, cv2.DIST_L2, 3)) * CELL
-        soft = cv2.blur(self._far, (3, 3))
-        across, down = cv2.Sobel(soft, cv2.CV_32F, 1, 0), cv2.Sobel(soft, cv2.CV_32F, 0, 1)
-        self._way = np.stack((across, down)) / np.maximum(cv2.magnitude(across, down), 1e-3)
-        self.places, self.stamp = self._far[1::2, 1::2].ravel(), stamp
+    def show(self, mask):
+        """Take a mask of 0 to 255 in the shape of the display."""
+        maps = np.zeros((), MAPS)
+        survey(mask, maps)
+        self._take(maps)
+
+    def _take(self, maps):
+        self.here, self.mask, self._far, self._way = bool(maps["here"]), maps["mask"], maps["far"], maps["way"]
+        self.places = self._far[1::2, 1::2].ravel()
 
     @staticmethod
     def _at(x, y):

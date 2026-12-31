@@ -23,6 +23,9 @@ PATIENCE = 6            # so many seconds
 AWAY, NEAR = 0.45, 1.1  # seconds in which most of the way is done, to give more room and to come closer
 FALLS = 0.016, 0.035    # how far the shadow of the people falls to the right and down, as shares of the display
 FAINT = 0.11            # where the soft mask has less than this, there is no shadow
+ACROSS, DOWN, CELL = 80, 45, 16.0  # the display in places of this size
+# Where the people are on the display, how far each place is from the next of them, in px and below 0 inside of one, and the direction out of there.
+MAPS = np.dtype([("far", "<f4", (DOWN, ACROSS)), ("way", "<f4", (2, DOWN, ACROSS)), ("mask", "?", (DOWN, ACROSS)), ("here", "?")], align=True)
 _CLOSE, _PAIR = np.ones((3, 3), np.uint8), np.ones((2, 2), np.uint8)
 
 
@@ -76,6 +79,21 @@ def cells(edges, flip, size):
     shadow = cv2.dilate(cv2.compare(soft, int(FAINT * 255), cv2.CMP_GE), _CLOSE)
     shadow = cv2.copyMakeBorder(shadow, down, 0, right, 0, cv2.BORDER_REPLICATE)[:rows, :columns]
     return _cells(people), _cells(cv2.bitwise_or(cv2.dilate(people, _CLOSE), shadow))
+
+
+def survey(mask, maps):
+    """Fill ``maps``, a ``MAPS``, for a mask of 0 to 255 that has the shape of the display."""
+    if mask.shape != (DOWN, ACROSS):
+        mask = cv2.resize(mask, (ACROSS, DOWN), interpolation=cv2.INTER_AREA)
+    body = cv2.compare(mask, 100, cv2.CMP_GE)
+    maps["here"] = body.any()
+    if not maps["here"]:
+        return
+    far = (cv2.distanceTransform(~body, cv2.DIST_L2, 3) - cv2.distanceTransform(body, cv2.DIST_L2, 3)) * CELL
+    soft = cv2.blur(far, (3, 3))
+    across, down = cv2.Sobel(soft, cv2.CV_32F, 1, 0), cv2.Sobel(soft, cv2.CV_32F, 0, 1)
+    maps["mask"][...], maps["far"][...] = body > 0, far
+    np.divide((across, down), np.maximum(cv2.magnitude(across, down), 1e-3), out=maps["way"])
 
 
 class Framing:
