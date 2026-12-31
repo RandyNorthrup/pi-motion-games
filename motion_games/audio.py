@@ -3,6 +3,8 @@
 import logging
 import os
 from pathlib import Path
+import subprocess
+import sys
 import threading
 import time
 
@@ -15,6 +17,8 @@ RATE, BUFFER, VOICES = 44100, 1024, 24
 REPEAT = 0.045          # seconds before the same sound may start again
 MUSIC_LEVEL = 0.42
 FADE = 0.7
+PATIENCE = 4.0         # seconds for another process to try an output. It has to start Python and pygame first
+TRY = f"import os, pygame; pygame.mixer.init({RATE}, -16, 2, {BUFFER}); os._exit(0)"
 
 
 class SoundEngine:
@@ -31,15 +35,26 @@ class SoundEngine:
 
     @staticmethod
     def _outputs():
-        """The ways to the loudspeakers, the best one first. None is what SDL would choose by itself.
-
-        With ALSA, SDL 2 makes a list of all sound devices every five seconds. That takes a Raspberry Pi 3 about 85 ms of
-        a core each time, and pictures come late. With PipeWire it does not. Whoever sets SDL_AUDIODRIVER still decides.
-        """
-        folder = os.environ.get("XDG_RUNTIME_DIR")
-        runs = bool(folder) and (Path(folder) / "pipewire-0").exists()
+        """The ways to the loudspeakers, the best one first. None is what SDL would choose by itself."""
         wanted = os.environ.get("SDL_AUDIODRIVER")
-        return list(dict.fromkeys((*((wanted,) if wanted else ()), *(("pipewire",) if runs else ()), None, "alsa", "pulseaudio", "pipewire")))
+        # On Linux SDL might choose PipeWire by itself, and that way needs a look first.
+        usual = ("alsa", "pulseaudio", "pipewire") if sys.platform.startswith("linux") else (None,)
+        return list(dict.fromkeys((*((wanted,) if wanted else ()), *usual)))
+
+    @staticmethod
+    def _answers(driver):
+        """Whether this way can be opened without waiting for ever.
+
+        The PipeWire driver of SDL 2 waits without end for an output that takes no sound, when it opens and again when it
+        closes, and nothing can stop it then. So another process tries it first.
+        """
+        if driver != "pipewire":
+            return True
+        try:
+            return subprocess.run([sys.executable, "-c", TRY], env={**os.environ, "SDL_AUDIODRIVER": driver}, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=PATIENCE, check=False).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
 
     @classmethod
     def _open(cls):
@@ -47,6 +62,9 @@ class SoundEngine:
         for name in ("SDL_AUDIO_DEVICE_APP_NAME", "SDL_AUDIO_DEVICE_STREAM_NAME"):
             os.environ.setdefault(name, "Motion Games")  # so a mixer does not call it "python3"
         for driver in cls._outputs():
+            if not cls._answers(driver):
+                log.info("audio output %s: it does not answer", driver)
+                continue
             if driver:
                 os.environ["SDL_AUDIODRIVER"] = driver
             else:
