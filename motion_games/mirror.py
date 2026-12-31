@@ -11,8 +11,8 @@ import time
 import numpy as np
 
 from .cutout import HIGH, WIDE
-from .engine.render import Texture
-from .framing import WHOLE, Part
+from .engine.render import Texture, corners
+from .framing import FAINT, FALLS, WHOLE, Part, cells
 from .vision import SCREEN_H, SCREEN_W
 
 GLIDE = 0.12  # seconds in which the display follows most of the way that the part of the camera picture moves
@@ -100,12 +100,12 @@ void main() {
                              max(texture2D(t0, uv + vec2(near.x, -near.y)).a, texture2D(t0, uv + vec2(-near.x, near.y)).a)));
       line = 0.9 * smoothstep(0.25, 0.75, max(around, here.a));
     }
-    float shadow = 0.5 * smoothstep(0.05, 0.85, texture2D(t1, vec2(middle - 0.016 * u_side * u_size, uv.y - 0.035 * u_size)).a);
+    float shadow = 0.5 * smoothstep(u_faint, 0.81, texture2D(t1, vec2(middle - u_right * u_side * u_size, uv.y - u_down * u_size)).a);
     here += (1.0 - here.a) * vec4(vec3(line), line + (1.0 - line) * shadow);
   }
   gl_FragColor = here;
 }
-""".replace("u_line", str(LINE))
+""".replace("u_line", str(LINE)).replace("u_faint", str(FAINT)).replace("u_right", str(FALLS[0])).replace("u_down", str(FALLS[1]))
 # The same where people see through themselves (see ``bodies.Glass``). The line stays as it is, so everybody still sees where they are.
 _GLASS_FS = _LINE_FS.replace("uniform float u_size;", "uniform float u_size; uniform sampler2D t2; uniform vec3 u_part;").replace(
     "  gl_FragColor = here;", "  gl_FragColor = here * (1.0 - u_glass * inner * texture2D(t2, (uv - u_part.xy) * u_part.z).r);").replace(
@@ -123,6 +123,7 @@ class People:
     levels: tuple = (0.0, 1.0, 1.0)  # what makes them as rich in contrast as a scene: their black, a factor, and an exponent for the middle
     calm: float = 1.0          # less than 1 if the camera picture is noisy
     part: Part = WHOLE         # what the display shows of the camera picture
+    cells: tuple | None = None  # where that is, see ``framing.cells``. Without it the display looks for itself
 
 
 class Mirror:
@@ -132,7 +133,7 @@ class Mirror:
         self.ren = renderer
         self.whole = None                   # the picture of the room
         self.planes, self.taken, self.turn = None, None, 0
-        self.at, self.next = None, None     # where the finished people are in the camera picture, and what is still to do for the next ones
+        self.at, self.next = None, None     # the pieces of the picture that hold the finished people, and what is still to do for the next ones
         self.glided_at = 0.0
         self.part = WHOLE
 
@@ -172,11 +173,9 @@ class Mirror:
             self.taken = people.stamp
             if self.at is None:             # nobody was there before
                 self._outline(glass)
-        left, top, right, bottom = self.at
         part = self._glide(people)
-        across, down = SCREEN_W / part.size, SCREEN_H / part.size
-        self.ren.quad(self.people.tex, ((left + right) / 2 - part.left) * across, ((top + bottom) / 2 - part.top) * down, (right - left) * across,
-                      (bottom - top) * down, uv=self.at)
+        if len(self.at):
+            self.ren.patches(self.people.tex, -part.left * SCREEN_W / part.size, -part.top * SCREEN_H / part.size, self.at, (255, 255, 255), scale=1 / part.size)
 
     def _glide(self, people):
         """The part that the display shows. The camera sends fewer pictures than the display shows, so the way in between is divided."""
@@ -192,19 +191,18 @@ class Mirror:
 
     def _cut(self, people):
         """The first step for a new camera picture: the people alone."""
-        left, top, right, bottom = people.place
-        if people.flip:
-            left, right = 1 - right, 1 - left
-        # The shadow falls to the right and down.
-        self.next = (max(0.0, left - 0.06), max(0.0, top - 0.06), min(1.0, right + 0.08), min(1.0, bottom + 0.1)), {"u_side": -1.0 if people.flip else 1.0}, people.part.mirrored() if people.flip else people.part
-        (_, top, _, bottom), side, _ = self.next
+        part, side = people.part.mirrored() if people.flip else people.part, {"u_side": -1.0 if people.flip else 1.0}
+        alone, around = people.cells or cells(people.picture["edges"], people.flip, part.size)
+        self.next = around, side, part
         self.ren.draw_to(self.bare, (0, 0, 0, 0))
-        self.ren.fullscreen(self.shader, *self.planes, rows=(top, bottom), **side, u_calm=people.calm, u_levels=people.levels)
+        self.ren.fullscreen(self.shader, *self.planes, cells=alone, **side, u_calm=people.calm, u_levels=people.levels)
         self.ren.draw_to(None)
 
     def _outline(self, glass):
         """The second step: what sets them off from the scene. After it they can be shown."""
-        (self.at, side, part), self.next = self.next, None
+        (around, side, part), self.next = self.next, None
+        at = corners(around)
+        self.at = np.concatenate((at * np.array((SCREEN_W, SCREEN_H), np.float32), at), 2)
         shader, textures, how = self.line, [self.bare, self.planes[PLANES.index("edges")]], {**side, "u_size": part.size}
         if glass is not None and glass.on:
             if self.window is None:
@@ -214,5 +212,5 @@ class Mirror:
             shader, how = self.glass, {**how, "u_part": (part.left, part.top, 1 / part.size)}
             textures.append(self.window)
         self.ren.draw_to(self.people, (0, 0, 0, 0))
-        self.ren.fullscreen(shader, *textures, rows=(self.at[1], self.at[3]), **how)
+        self.ren.fullscreen(shader, *textures, cells=around, **how)
         self.ren.draw_to(None)

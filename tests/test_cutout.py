@@ -13,7 +13,7 @@ from motion_games import cutout, vision
 from motion_games.app import GONE, UNSEEN, Show
 from motion_games.cutout import HIGH, PICTURE, SMALL_H, SMALL_W, SOMEBODY, WIDE, Cutout, CutoutError, Decoder, fit, split
 from motion_games.engine.field import Field
-from motion_games.framing import CLOSEST, WHOLE, Framing, Part
+from motion_games.framing import CLOSEST, WHOLE, Framing, Part, cells
 from motion_games.mirror import People
 from motion_games.player_camera import PlayerCamera, View
 from motion_games.simulation import CLOTHES, HAIR, SKIN, SimulatedVision, figure, living_room, mirrored
@@ -535,6 +535,27 @@ def test_the_scene_is_behind_the_players_and_their_room_is_not(gfx, flip):
     lightest = cv2.dilate(image.min(axis=2).astype(np.uint8), np.ones((3, 3)))
     edge = (mask > 0) & (cv2.erode(mask, np.ones((3, 3))) < 255)
     assert np.percentile(lightest[edge], 20) > 130
+
+
+@pytest.mark.parametrize(("flip", "size"), [(False, 1.0), (True, 1.0), (False, 0.625), (True, 0.8)])
+def test_only_the_places_that_hold_somebody_are_drawn_and_nothing_of_them_is_missing(gfx, flip, size):
+    film, everywhere = Film(), [np.array([[0, 0, 1, 1]], np.float32)] * 2
+    for t in range(12):
+        film.show(waving(t, x=150), waving(t, x=520, hands=((620, 20), (520, 100))))
+    # The hardest case is a mask with something faint in many places.
+    faint, rng = film.paper.copy(), np.random.default_rng(5)
+    some = rng.random((SMALL_H, SMALL_W)) < 0.02
+    faint["edges"][..., 0][some], faint["edges"][..., 1][some] = 200, rng.integers(60, 200, int(some.sum()))
+    for number, paper in enumerate((film.paper, faint)):
+        people = People(paper, film.place, 40.0 + 2 * number, flip=flip, part=Part((1 - size) / 2, 1 - size, size))
+        seen = [draw(gfx, people, (250, 250, 250))]  # so bright that even a faint shadow can be seen
+        people.cells, people.stamp = everywhere, people.stamp + 1
+        seen.append(draw(gfx, people, (250, 250, 250)))
+        assert np.abs(seen[0] - seen[1]).max() <= 2
+        assert seen[0].std() > 20
+        if number == 0:
+            alone, around = (float(np.prod(some[:, 2:] - some[:, :2], axis=1).sum()) for some in cells(paper["edges"], flip, size))
+            assert alone < 0.4 and alone < around < 0.6, "the chip has no time for the rest"
 
 
 def test_a_fast_hand_has_the_color_of_the_person_and_not_of_the_wall(gfx):

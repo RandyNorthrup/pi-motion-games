@@ -21,6 +21,9 @@ BORDER = 0.02           # whoever is closer to the border of the part than this 
 SMALL = 0.8             # and whoever could be shown larger than this share gets closer, after
 PATIENCE = 6            # so many seconds
 AWAY, NEAR = 0.45, 1.1  # seconds in which most of the way is done, to give more room and to come closer
+FALLS = 0.016, 0.035    # how far the shadow of the people falls to the right and down, as shares of the display
+FAINT = 0.11            # where the soft mask has less than this, there is no shadow
+_CLOSE, _PAIR = np.ones((3, 3), np.uint8), np.ones((2, 2), np.uint8)
 
 
 @dataclass(frozen=True)
@@ -46,6 +49,33 @@ class Part:
 
 
 WHOLE = Part()
+
+
+def _cells(there):
+    """Rectangles that hold every point of a picture that is not 0, as shares: left, top, right and bottom. Neighbors in a row are one."""
+    rows, columns = there.shape[0] // 2, there.shape[1] // 2
+    line = np.zeros((rows, columns + 2), np.int8)
+    line[:, 1:-1] = cv2.dilate(there, _PAIR, anchor=(0, 0))[::2, ::2] > 0
+    step = np.diff(line)
+    top, left = np.nonzero(step > 0)
+    right = np.nonzero(step < 0)[1]
+    return (np.stack((left, top, right, top + 1), 1) / (columns, rows, columns, rows)).astype(np.float32)
+
+
+def cells(edges, flip, size):
+    """Where on the display something has to be drawn for the ``edges`` of the people in a ``cutout.PICTURE``.
+
+    First the places that hold something of the people, then those that also hold the line around them and their shadow. The graphics
+    chip of a Raspberry Pi 3 needs a third of its time for a picture that covers the display, even where nothing can be seen of it.
+    """
+    first, slope, _, soft = cv2.split(cv2.flip(edges, 1) if flip else edges)
+    # The chip mixes each point with the next ones.
+    people = cv2.dilate(cv2.bitwise_or(first, cv2.compare(slope, 128, cv2.CMP_NE)), _CLOSE)
+    rows, columns = first.shape
+    right, down = (int(way * size * points + 0.5) for way, points in zip(FALLS, (columns, rows), strict=True))
+    shadow = cv2.dilate(cv2.compare(soft, int(FAINT * 255), cv2.CMP_GE), _CLOSE)
+    shadow = cv2.copyMakeBorder(shadow, down, 0, right, 0, cv2.BORDER_REPLICATE)[:rows, :columns]
+    return _cells(people), _cells(cv2.bitwise_or(cv2.dilate(people, _CLOSE), shadow))
 
 
 class Framing:
