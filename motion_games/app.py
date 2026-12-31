@@ -25,7 +25,7 @@ from motion_games import calibration
 from motion_games.audio import SoundEngine
 from motion_games.auth import AuthManager
 from motion_games.gfx import GfxEngine
-from motion_games.hands import Hands
+from motion_games.hands import Glass, Hands
 from motion_games.mirror import People
 from motion_games.navigation import Callout, WayOut
 from motion_games.network import Lookout
@@ -126,6 +126,7 @@ class Show:
         self.room, self.program, self.messages = Room(studio.field), Program(), Messages(gfx)
         self.connect, self.way_out, self.callout = ConnectCard(gfx), WayOut(gfx), Callout(gfx, sound)
         self.hands = gfx.hands = Hands(gfx)
+        self.glass = Glass()
         self.scene, self.curtain, self.quiet_until = None, 1.0, 0.0
         self._started = self._field_ts = self._put_at = self._mirrored_at = time.monotonic()
         self._handled = False  # whether somebody who plays by hand is in the field
@@ -215,17 +216,34 @@ class Show:
         self.studio.turns.left()
         self.studio.open_scene(MENU)
 
+    def leads(self):
+        """Where the button for the way out leads now, in the word that a phone shows on it. Nothing if it leads nowhere."""
+        studio, scene = self.studio, self.scene
+        if studio.asleep:
+            return ""
+        if self._card():
+            return "Close"
+        if scene.id == MENU:
+            return "Back" if scene.game is not None else ""
+        if not studio.touch_menu:
+            return ""       # games are chosen elsewhere
+        return "All games" if self.way_out.asking else "Menu"
+
     def _go_back(self):
         """A controller has a button for the way out. During a round it asks first, and the second press is the answer."""
+        if not self.leads():
+            return
         if self.scene.id == MENU:
             self.scene.back()
-        elif not self.studio.touch_menu:
-            pass  # games are chosen elsewhere
         elif self.way_out.asking or self._between_rounds() or not self._has_way_out():
             self._leave()
         else:
             self.sound.play("flip")
             self.way_out.ask()
+
+    def _card(self):
+        """Whether the card with the codes for phones covers everything."""
+        return self.studio.show_qr_overlay and self.room.ways is not None
 
     def _has_way_out(self):
         studio = self.studio
@@ -299,7 +317,7 @@ class Show:
             hands.arrived = False
             if now - self._started > CAMERA_START:
                 studio.set_toast("A new controller! Press a button to join in.", "good")
-        card = studio.show_qr_overlay and room.ways is not None
+        card = self._card()
         if now < self.quiet_until or card:
             taps, back = hands.take()
             if card and (taps or back):
@@ -386,6 +404,7 @@ class Show:
         self.sound.update()
         if studio.asleep:
             self.hands.forget()
+            self.glass.tell("")
             gfx.ren.clear()
             return False
         self._autoplay(dt)
@@ -396,6 +415,7 @@ class Show:
             studio.clear_canvas_req = False
             scene.clear()
         self._choose(dt, now)
+        self.glass.tell(self.leads())
         self._turns(now)
         step = 0.0 if studio.paused or self.way_out.asking else dt * studio.game_speed
         room.advance(step)
@@ -416,7 +436,7 @@ class Show:
         self.hands.draw()
         if self.curtain > 0:
             self.messages.curtain("", scene.accent, self.curtain)
-        if studio.show_qr_overlay and room.ways is not None:
+        if self._card():
             self.connect.draw(room.ways, studio.first_password)
         self.messages.draw(now, studio.toast, "" if scene.category == "setup" else room.problem)
         if self._invites():

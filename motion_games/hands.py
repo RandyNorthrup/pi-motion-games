@@ -10,8 +10,11 @@ as on the keys of a piano, the scene lets the marker float (``Scene.floats``), a
 """
 
 from collections import deque
+import json
 import logging
 import math
+import os
+from pathlib import Path
 
 import numpy as np
 import pygame
@@ -279,8 +282,10 @@ class Hands:
             return
         if event.button in WAYS:
             marker.ways.add(WAYS[event.button])
-        if marker.number is not None and event.button in LEAVES:
+        if event.button in LEAVES:
             self.back = True
+            if marker.number is None:
+                return          # somebody who only wants the menu needs no marker, such as a phone that shows this picture
         if not marker.here:
             self._join(marker)  # the first press only brings the marker. Nobody has seen yet where it is
         elif event.button in TOUCHES:
@@ -391,6 +396,28 @@ class Hands:
         for marker in self.markers.values():
             if marker.number is not None and marker.idle < IDLE + FADE:
                 self.face.draw(marker)
+
+
+class Glass:
+    """The button on a phone that shows this picture with Pi Home. Fingers on that picture do everything else.
+
+    Pi Home draws it. This writes the word that stands on it into the file that ``PI_HOME_CONTROLS`` names, whenever it leads somewhere else."""
+
+    def __init__(self):
+        place = os.environ.get("PI_HOME_CONTROLS")
+        self.file, self._told = Path(place) if place else None, None
+
+    def tell(self, word):
+        """``word``: where the button for the way out leads now, or "" if it leads nowhere. Then there is none."""
+        if self.file is None or word == self._told:
+            return
+        self._told = word
+        half = self.file.with_name(f".{self.file.name}.new")
+        try:
+            half.write_text(json.dumps({"way": "", "menu": True, "buttons": {"b": word} if word else {}}), encoding="utf-8")
+            half.replace(self.file)         # so that nobody reads half of it
+        except OSError as error:
+            log.warning("cannot tell Pi Home about the button: %s", error)
 
 
 class Face:

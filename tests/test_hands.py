@@ -1,5 +1,6 @@
 """Playing without a camera: fingers, a mouse and game controllers."""
 
+import json
 import math
 import time
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ from motion_games import app, hands
 from motion_games import studio as studio_module
 from motion_games.app import Show
 from motion_games.engine.field import FRESH, SHARED, Field, Layer
-from motion_games.hands import BODY, FINGER, HOMES, IDLE, Finger, Hands, Marker, screens, still_down
+from motion_games.hands import BODY, FINGER, HOMES, IDLE, Finger, Glass, Hands, Marker, screens, still_down
 from motion_games.navigation import Spot, stay
 from motion_games.scenes import SCENES
 from motion_games.stage import EDGE, H, Room, W
@@ -442,6 +443,17 @@ def test_a_controller_joins_with_its_first_press_and_only_then(stage):
     assert marker.touching and feels(stage.room, marker.x, marker.y) == (1, 1)
 
 
+def test_the_menu_is_one_press_away_for_somebody_without_a_marker(stage):
+    stage.open("koi_pond")
+    marker, = stage.plug(3, join=False)
+    stage.push(3, B)
+    stage.run(0.1)
+    assert (stage.show.way_out.asking or stage.studio.scene_id == "menu") and marker.number is None, "a phone that only shows the picture is no player"
+    stage.push(3, B)
+    stage.run(0.1)
+    assert stage.studio.scene_id == "menu"
+
+
 def test_the_stick_and_the_cross_move_the_marker_and_the_edge_holds_it(stage):
     stage.open("koi_pond")
     marker, = stage.plug(0)
@@ -632,6 +644,79 @@ def test_b_or_the_menu_button_leads_to_the_menu(stage):
     stage.push(0, START)
     stage.run(0.1)
     assert stage.studio.scene_id == "menu", "between rounds nobody has to be asked"
+
+
+@pytest.fixture
+def word(stage, tmp_path, monkeypatch):
+    """What stands on the button of a phone that shows this picture, "" without a button."""
+    place = tmp_path / "controls.json"
+    monkeypatch.setenv("PI_HOME_CONTROLS", str(place))
+    stage.show.glass = Glass()
+
+    def read():
+        told = json.loads(place.read_text(encoding="utf-8"))
+        assert told["way"] == "" and told["menu"] is True and set(told["buttons"]) <= {"b"} and len(told["buttons"].get("b", "")) <= 14
+        return told["buttons"].get("b", "")
+    return read
+
+
+@pytest.mark.parametrize("name", PLAYABLE)
+def test_the_button_on_a_phone_does_what_it_says_in_every_scene(stage, word, name):
+    stage.plug(3, join=False)
+    stage.open(name)
+    if hasattr(stage.scene, "phase"):
+        stage.scene.phase, stage.scene.clock = "play", 60.0
+    stage.run(STEP)
+    assert word() == "Menu"
+    stage.push(3, B)
+    stage.run(0.1)
+    assert stage.show.way_out.asking and word() == "All games", "as on the picture"
+    stage.push(3, B)
+    stage.run(1)
+    assert stage.scene.id == "menu" and word() == "", "here it would do nothing"
+    stage.push(3, B)
+    stage.run(0.1)
+    assert stage.scene.id == stage.studio.scene_id == "menu"
+
+
+def test_the_button_on_a_phone_is_only_there_when_it_does_something(stage, word, ways):
+    stage.run(1)
+    stage.plug(3, join=False)
+    assert word() == ""
+    stage.scene.game = SCENES["soccer"]
+    stage.run(STEP)
+    assert word() == "Back"
+    stage.push(3, B)
+    stage.run(0.1)
+    assert stage.scene.game is None and word() == ""
+
+    stage.studio.ways, stage.studio.show_qr_overlay = ways(), True
+    stage.run(0.1)
+    assert word() == "Close"
+    stage.push(3, B)
+    stage.run(0.1)
+    assert not stage.studio.show_qr_overlay and word() == ""
+    stage.studio.ways = None
+
+    stage.open("koi_pond", touch_menu=False)
+    assert word() == "", "somebody else chooses the games"
+    stage.studio.apply({"touch_menu": True})
+    stage.run(STEP)
+    assert word() == "Menu"
+    stage.show.glass.file.unlink()
+    stage.run(1)
+    assert not stage.show.glass.file.exists(), "it is only written when something changes"
+    stage.studio.display = "off"
+    stage.run(STEP)
+    assert stage.studio.asleep and word() == "", "the picture is off"
+
+
+def test_without_a_phone_nobody_writes_and_a_full_disk_stops_no_game(tmp_path, monkeypatch):
+    monkeypatch.delenv("PI_HOME_CONTROLS", raising=False)
+    assert Glass().file is None
+    Glass().tell("Menu")
+    monkeypatch.setenv("PI_HOME_CONTROLS", str(tmp_path / "not there" / "controls.json"))
+    Glass().tell("Menu")
 
 
 def test_b_goes_one_step_back_from_the_number_of_teams(stage):

@@ -50,6 +50,8 @@ The camera is optional. Plug in a touch screen, a mouse or game controllers, and
 | A, X or Y (on PlayStation ✕, □ or △) | touches, steps, hits or throws, in the direction of the stick. Hold it and walk to slice |
 | B or the menu button (on PlayStation ○ or Options) | leads to the menu. During a round it asks first, and pressing it again means yes |
 
+**On a phone or a tablet, with Pi Home:** open the address of the Raspberry Pi and tap **Play on this screen**. The picture appears there with its sound, and your fingers are the hands in it. The button beside the picture says where it leads: **Menu** during a game, **All games** once the picture asks whether to stop, **Back** where the number of teams is chosen, **Close** on the card with the codes. It goes away while somebody plays with a controller.
+
 With two teams, players 1 and 3 are red, 2 and 4 are blue, and each team stays on its half where the game is divided. Against the computer, everybody plays for red. On the piano and the globe the marker floats, so only the button touches.
 
 ## What is in it

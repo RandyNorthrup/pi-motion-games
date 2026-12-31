@@ -128,6 +128,7 @@ class Studio:
         self.lock = threading.RLock()
         self.running = True
         self.home = bool(os.environ.get("PI_HOME"))  # whether a home screen has started the games, and waits for their end
+        self.picture = os.environ.get("PI_HOME_WATCH_PAGE", "")     # where the home screen shows this picture on a phone: what comes behind the address
         self.scene_ids = tuple(scenes)
         saved = config.load()
         kept = saved.get("settings", {})

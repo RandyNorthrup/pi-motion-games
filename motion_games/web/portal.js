@@ -88,6 +88,8 @@ function toast(text) {
 async function start() {
   try {
     me = await get("/api/auth/me");
+    $("picture").hidden = !me.picture;
+    $("picture").href = `//${location.hostname}${me.picture || "/"}`;
     if (!me.authenticated && !me.player_pin_required) {
       // Nothing to ask: go straight to the controls.
       const result = await post("/api/auth/login", { role: "player" });

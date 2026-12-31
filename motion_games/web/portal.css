@@ -54,6 +54,8 @@ details summary::before { content: "+"; width: 1.2em; color: var(--pick); font-s
 details[open] summary::before { content: "–"; }
 
 /* layout */
+.picture { display: flex; align-items: center; gap: 12px; max-width: 1180px; min-height: 56px; margin: 14px auto 0; padding: 8px 18px; border-radius: 18px; background: #fff; color: var(--night); text-decoration: none; line-height: 1.25; }
+.picture b { display: block; font-size: 1.08rem; }
 #studio { max-width: 1180px; margin: 0 auto; }
 .top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between; padding: 14px 0; }
 .logo { font-size: 1.9rem; text-shadow: 0 3px 0 var(--line); }
