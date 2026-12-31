@@ -103,8 +103,10 @@ class GfxEngine:
 
     def __init__(self, *, hidden=False, vsync=True):
         pygame.init()
-        self.ren = Renderer(hidden=hidden, vsync=vsync)
+        # Before the window: SDL shows an arrow with it, and moves it. On a display that is still off, because the app
+        # before us has crashed, that crashes the graphics driver of the Raspberry Pi, and only the plug helps then.
         pygame.mouse.set_visible(False)
+        self.ren = Renderer(hidden=hidden, vsync=vsync)
         # Scenes own their art. It leaves graphics memory together with them.
         self._images = weakref.WeakValueDictionary()
         self._layout = json.loads((ASSETS_DIR / "sheets.json").read_text(encoding="utf-8"))

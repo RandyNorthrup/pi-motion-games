@@ -7,11 +7,12 @@ import re
 
 import cv2
 import numpy as np
+import pygame
 import pytest
 
 from motion_games.engine import gl as G
 from motion_games.engine.render import READ_H, READ_W, Texture
-from motion_games.gfx import ASSETS_DIR
+from motion_games.gfx import ASSETS_DIR, GfxEngine
 from motion_games.overlays import ConnectCard, Messages
 
 
@@ -262,3 +263,18 @@ def test_kept_quads_look_the_same_again(gfx):
     gfx.ren.repeat(kept)
     assert np.array_equal(first, gfx.ren.screenshot())
     assert first.max() > 100
+
+
+def test_the_arrow_of_the_system_is_gone_before_there_is_a_window(monkeypatch):
+    """With an arrow that moves while the display is off, the graphics driver of the Raspberry Pi crashes in the kernel."""
+    seen = []
+
+    def stop(**_more):
+        seen.append(pygame.mouse.get_visible())
+        raise RuntimeError("no window here")
+    monkeypatch.setattr("motion_games.gfx.Renderer", stop)
+    pygame.display.init()
+    pygame.mouse.set_visible(True)
+    with pytest.raises(RuntimeError):
+        GfxEngine(hidden=True)
+    assert seen == [False]
