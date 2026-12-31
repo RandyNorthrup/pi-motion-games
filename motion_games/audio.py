@@ -30,9 +30,23 @@ class SoundEngine:
             threading.Thread(target=self._load, daemon=True, name="sounds").start()
 
     @staticmethod
-    def _open():
+    def _outputs():
+        """The ways to the loudspeakers, the best one first. None is what SDL would choose by itself.
+
+        With ALSA, SDL 2 makes a list of all sound devices every five seconds. That takes a Raspberry Pi 3 about 85 ms of
+        a core each time, and pictures come late. With PipeWire it does not. Whoever sets SDL_AUDIODRIVER still decides.
+        """
+        folder = os.environ.get("XDG_RUNTIME_DIR")
+        runs = bool(folder) and (Path(folder) / "pipewire-0").exists()
+        wanted = os.environ.get("SDL_AUDIODRIVER")
+        return list(dict.fromkeys((*((wanted,) if wanted else ()), *(("pipewire",) if runs else ()), None, "alsa", "pulseaudio", "pipewire")))
+
+    @classmethod
+    def _open(cls):
         """Take the configured output, else whichever one works."""
-        for driver in dict.fromkeys((os.environ.get("SDL_AUDIODRIVER"), None, "alsa", "pulseaudio", "pipewire")):
+        for name in ("SDL_AUDIO_DEVICE_APP_NAME", "SDL_AUDIO_DEVICE_STREAM_NAME"):
+            os.environ.setdefault(name, "Motion Games")  # so a mixer does not call it "python3"
+        for driver in cls._outputs():
             if driver:
                 os.environ["SDL_AUDIODRIVER"] = driver
             else:
