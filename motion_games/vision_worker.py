@@ -20,7 +20,7 @@ import numpy as np
 from .cutout import PICTURE
 from .engine.field import SHARED, Field
 from .engine.projection import H as SCENE_H, W as SCENE_W
-from .framing import ACROSS, DOWN, MAPS, cells, survey
+from .framing import ACROSS, DOWN, MAPS, survey
 from .mirror import People
 from .vision import CAM_H, CAM_W, GRID_H, GRID_W, MotionBlob, VisionEngine
 
@@ -99,12 +99,11 @@ class _WorkerState(SimpleNamespace):
     def show_people(self, **facts):
         """The last ``paper`` is finished. It goes to the display at once and does not wait for the tracking.
 
-        The game has hardly any time in a picture of the display, so what can be found out here is.
+        The game has hardly any time in a picture of the display, so what can be found out in this process is: where there is
+        something of them, in the ``cells`` of the ``facts``, and here what they hide.
         """
         slot, there = self._paper, facts["place"] is not None
         people = People(self._shared["people"][slot], **facts)
-        if there:
-            facts["cells"] = cells(people.picture["edges"], people.flip, people.part.size)
         self.send("people", {"slot": slot, **facts})
         if there:
             survey(people.seen(ACROSS, DOWN), self._shared["maps"][slot])

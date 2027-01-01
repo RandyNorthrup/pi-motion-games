@@ -147,9 +147,11 @@ class PlayerCamera:
     def _cut(self, stamp, planes):
         engine, people, part = self._cutout, None, WHOLE
         if engine is not None:
-            place = engine.look(planes, self.paper())
+            paper = self.paper()
+            place = engine.look(planes, paper)
             part = self._framing.update(engine.people, stamp)
-            self.show(place=place, part=part, stamp=stamp, flip=self.flip, levels=engine.levels, calm=engine.calm)
+            cells = engine.cells(paper["edges"], self.flip, part.size) if place else None
+            self.show(place=place, part=part, stamp=stamp, flip=self.flip, levels=engine.levels, calm=engine.calm, cells=cells)
             people = engine.people.copy()
         return self._small(stamp, planes, people, part)
 

@@ -743,6 +743,15 @@ typedef struct {
     int todo[N], also[N];
 } Cut;
 
+/* A loop over many planes of ``N`` places. By itself a Raspberry Pi 3 reads ahead in few of them, and waits for the memory most of the time. So
+ * this goes in pieces of 16 places, which is a line of its cache, and asks for the lines of all these planes two pieces early. There a loop
+ * over 16 planes took 2.0 ms, and now takes 0.7. */
+ALWAYS int early(const float *const *planes, int many, int i) { for (int k = 0; k < many; k++) __builtin_prefetch(planes[k] + i); return 1; }
+#define EARLY(i, ...) early((const float *const[]){__VA_ARGS__}, (int)(sizeof (const float *const[]){__VA_ARGS__} / sizeof(float *)), i)
+#define PLACES(i, ...) for (int piece_ = 0; piece_ < N; piece_ += 16) for (int once_ = EARLY(piece_ + 32, __VA_ARGS__); once_; once_ = 0) \
+    APART for (int i = piece_; i < piece_ + 16; i++)
+#define NEXT_ROW(...) for (int x_ = W; x_ < 2 * W; x_ += 16) EARLY(x_, __VA_ARGS__)       /* the same for a loop that goes row by row */
+
 ALWAYS float least(float a, float b) { return a < b ? a : b; }
 ALWAYS float most(float a, float b) { return a > b ? a : b; }
 ALWAYS float within(float x, float low, float high) { return least(most(x, low), high); }
@@ -781,6 +790,7 @@ static void blur(const float *from, float *to, int r) {
     for (int y = 0; y < r; y++) for (int x = 0; x < W; x++) column[x] += from[y * W + x];
     for (int y = 0; y < H; y++, to += W) {
         const float *in = from + (y + r < H ? y + r : H - 1) * W, *out = from + (y > r ? y - r - 1 : 0) * W;
+        NEXT_ROW(in, to);
         for (int x = 0; x < W; x++) column[x] += in[x] - (y ? out[x] : from[x]);
         for (int x = 0; x < r; x++) { row[x] = column[0]; row[W + r + x] = column[W - 1]; }
         memcpy(row + r, column, sizeof column);
@@ -796,7 +806,7 @@ static void connect(Cut *c, const float *evidence) {
     static const int step[4] = {-1, 1, -W, W};
     uint8_t at[N + 2 * W + 2] = {0}, *in = at + W + 1, *part = c->part;
     int many = 0;
-    for (int i = 0; i < N; i++) {
+    PLACES(i, c->p, c->held, evidence) {
         const int sure = ((c->p[i] > .6f) & c->near_life[i]) | (c->held[i] > 0.f);
         in[i] = (uint8_t)(sure | (evidence[i] > -.4f) | sure << 1);
     }
@@ -906,22 +916,22 @@ static void compare_light(Cut *c) {
     const View room = c->empty;
     float *restrict now = c->box[0], *restrict then = c->box[1], *restrict local = c->local;
     float many = 0.f, all_now = 0.f, all_then = 0.f, blue = 0.f, red = 0.f, off = 0.f;
-    APART for (int i = 0; i < N; i++) {
+    PLACES(i, p, known, mask, y, room.y, now, then) {
         const float sure = above(.1f, p[i]) * above(known[i], .5f) * above(.3f, mask[i]), a = sure * y[i], b = sure * room.y[i];
         now[i] = a; then[i] = b;
         many += sure; all_now += a; all_then += b;
     }
     const int enough = many > N / 18.f;
     const float light = c->light = enough ? within(all_now / most(all_then, 1.f), .4f, 2.5f) : 1.f;
-    for (int i = 0; i < N; i++) {
+    PLACES(i, p, known, mask, cb, cr, room.cb, room.cr) {
         const float sure = above(.1f, p[i]) * above(known[i], .5f) * above(.3f, mask[i]);
         blue += sure * (full(cb[i], light) - room.cb[i]); red += sure * (full(cr[i], light) - room.cr[i]);
     }
     c->shift[0] = enough ? blue / many : 0.f; c->shift[1] = enough ? red / many : 0.f;
     if (!enough) { for (int i = 0; i < N; i++) local[i] = 1.f; return; }
     blur(now, c->box[2], 7); blur(then, c->box[3], 7); blur(c->box[2], now, 7); blur(c->box[3], then, 7);
-    for (int i = 0; i < N; i++) local[i] = within((now[i] + 2.f) / (then[i] * light + 2.f), .6f, 1.6f) * light;
-    for (int i = 0; i < N; i++) off += above(.1f, p[i]) * above(known[i], .5f) * above(.3f, mask[i]) * least(fabsf(y[i] - room.y[i] * local[i]) + fabsf(full(cb[i], local[i]) - room.cb[i] - c->shift[0]) + fabsf(full(cr[i], local[i]) - room.cr[i] - c->shift[1]), 12.f);
+    PLACES(i, local, now, then) local[i] = within((now[i] + 2.f) / (then[i] * light + 2.f), .6f, 1.6f) * light;
+    PLACES(i, p, known, mask, y, cb, cr, room.y, room.cb, room.cr, local) off += above(.1f, p[i]) * above(known[i], .5f) * above(.3f, mask[i]) * least(fabsf(y[i] - room.y[i] * local[i]) + fabsf(full(cb[i], local[i]) - room.cb[i] - c->shift[0]) + fabsf(full(cr[i], local[i]) - room.cr[i] - c->shift[1]), 12.f);
     c->noise += (off / many - c->noise) * .1f;
 }
 
@@ -942,7 +952,39 @@ static float follow_light(Cut *c) {
     return c->steady = within(c->steady / gain, .1f, 10.f);
 }
 
-/* Joins the opinion of the network, in ``p``, with what each place has looked like so far. The result is in ``mask``. */
+/* Remembers what has been seen. Close to a person the network overlooks feet and hands, so its no counts less there. But where
+ * somebody has been, and now is something else that is not a person, that is what was behind them. */
+static void learn_views(Cut *c) {
+    const View a = c->empty, b = c->other;
+    const float *restrict y = c->y, *restrict cb = c->cb, *restrict cr = c->cr, *restrict p = c->p, *restrict held = c->held, *restrict local = c->local;
+    const float *restrict hit = c->hit, *restrict from_other = c->from_other;
+    const float blue = c->shift[0], red = c->shift[1], start = c->pictures <= START;
+    float *restrict near = c->box[0], *restrict small = c->box[1], *restrict other = c->box[2];
+    blur(near, other, 4);
+    PLACES(i, a.y, a.cb, a.cr, a.person, a.seen, a.first, b.y, b.cb, b.cr, b.person, b.seen, b.first, y, cb, cr, local, hit, from_other, held, p, small, other) {
+        const float ay = a.y[i], au = a.cb[i], av = a.cr[i], ap = a.person[i], as = a.seen[i], by = b.y[i], bu = b.cb[i], bv = b.cr[i], bp = b.person[i], bs = b.seen[i], af = a.first[i], bf = b.first[i];
+        const float yy = y[i] / local[i], u = full(cb[i], local[i]) - blue, v = full(cr[i], local[i]) - red, same = hit[i];
+        /* A new view takes the place of the second one, or of the first one as long as there is none. */
+        const float in_b = pick(same, from_other[i], above(as, 0.f)), in_a = 1.f - in_b, na = as * most(same, in_b), nb = bs * most(same, in_a), learn = 1.f - held[i];
+        const float behind = pick(in_b, ramp(ap, .6f, .9f), ramp(bp, .6f, .9f)), person = most(p[i], .45f * ramp(other[i], .02f, .2f) * (1.f - behind));
+        const float share_a = pick(above(na, 3.5f), pick(above(na, 9.5f), .05f, .14f), pick(above(na, .5f), .35f, 1.f)) * in_a;
+        const float share_b = pick(above(nb, 3.5f), pick(above(nb, 9.5f), .05f, .14f), pick(above(nb, .5f), .35f, 1.f)) * in_b;
+        const float ay2 = ay + (yy - ay) * share_a, au2 = au + (u - au) * share_a, av2 = av + (v - av) * share_a, as2 = least(na + in_a, 250.f);
+        const float by2 = by + (yy - by) * share_b, bu2 = bu + (u - bu) * share_b, bv2 = bv + (v - bv) * share_b, bs2 = least(nb + in_b, 250.f);
+        const float ap1 = most(ap, 0.f), ap2 = pick(above(0.f, ap) * above(na, .5f), ap, ap1 + (person - ap1) * learn * most((float)c->fresh[i], pick(above(.5f, na), 1.f, (float)c->looked[i])) * least(share_a, pick(above(na, 25.f), .03f, 1.f)));
+        /* What has a new look here is told by nobody but the network itself. */
+        const float seen_now = (float)c->looked[i], fresh = (float)c->fresh[i], new_b = in_b * above(.5f, nb), told = pick(fresh, person, pick(seen_now, c->answer[i], .5f));
+        const float bp1 = most(bp, 0.f), bp2 = pick(above(0.f, bp) * above(nb, .5f), bp, pick(new_b, told, bp1 + (person - bp1) * learn * most(fresh, seen_now) * least(share_b, pick(above(nb, 25.f), .03f, 1.f))));
+        const float af2 = pick(in_a * above(.5f, na), start, af), bf2 = pick(in_b * above(.5f, nb), start, bf);
+        /* The view with less of a person is the room. A thing that has been moved belongs to the room after a moment. */
+        const float turn = most(above(bs2, 5.5f) * above(ap2 - .1f, bp2), above(bs2, 45.f) * above(.1f, bp2) * in_b);
+        a.y[i] = pick(turn, by2, ay2); a.cb[i] = pick(turn, bu2, au2); a.cr[i] = pick(turn, bv2, av2); a.person[i] = pick(turn, bp2, ap2); a.seen[i] = pick(turn, bs2, as2); a.first[i] = pick(turn, bf2, af2);
+        b.y[i] = pick(turn, ay2, by2); b.cb[i] = pick(turn, au2, bu2); b.cr[i] = pick(turn, av2, bv2); b.person[i] = pick(turn, ap2, bp2); b.seen[i] = pick(turn, as2, bs2); b.first[i] = pick(turn, af2, bf2);
+        small[i] = turn;
+    }
+    for (int i = 0; i < N; i++) if (small[i] > 0.f) c->fine[i] = 0;
+}
+
 /* A blue sleeve and a pale hand add up to the gray of the wall where they meet, and look like its shadow. So a gap that narrow between
  * two things of different colors belongs to the arm. Between two legs of the same color there is wall. */
 static int joins(const Cut *c, int i) {
@@ -954,18 +996,19 @@ static int joins(const Cut *c, int i) {
     return 0;
 }
 
+/* Joins the opinion of the network, in ``p``, with what each place has looked like so far. The result is in ``mask``. */
 static void compare(Cut *c) {
     const float *restrict y = c->y, *restrict cb = c->cb, *restrict cr = c->cr;
     float *restrict p = c->p, *restrict mask = c->mask, *restrict known = c->known, *restrict evidence = c->evidence, *restrict sum = c->sum;
     float *restrict held = c->held, *restrict recent = c->recent, *restrict local = c->local, *restrict before = c->before;
     float *restrict hit = c->hit, *restrict from_other = c->from_other, *restrict differs = c->box[3], *restrict anchor = c->anchor, *restrict still = c->still;
     const View a = c->empty, b = c->other;
-    for (int i = 0; i < N; i++) known[i] = (1.f - ramp(a.person[i], .05f, .5f)) * ramp(a.seen[i], 4.f, 16.f);
+    PLACES(i, known, a.person, a.seen) known[i] = (1.f - ramp(a.person[i], .05f, .5f)) * ramp(a.seen[i], 4.f, 16.f);
     compare_light(c);
     const float blue = c->shift[0], red = c->shift[1], calm = 1.f / most(1.f, c->noise / 2.5f), overall = c->light;
     float *restrict near = c->box[0], *restrict small = c->box[1], *restrict other = c->box[2];
     blur(p, near, 3);
-    APART for (int i = 0; i < N; i++) {
+    PLACES(i, a.y, a.cb, a.cr, a.person, a.seen, b.y, b.cb, b.cr, b.person, b.seen, local, y, cb, cr, p, near, known, differs, evidence, from_other, hit, other) {
         const float seen_a = a.seen[i], seen_b = b.seen[i], person_a = a.person[i], person_b = b.person[i], light = local[i], yy = y[i], u = full(cb[i], light) - blue, v = full(cr[i], light) - red;
         /* The shadow of an arm goes away with the arm, and faster than the light around here is known. So the wall may have any
          * light between the one around here and the one of the whole room. */
@@ -992,7 +1035,7 @@ static void compare(Cut *c) {
     }
     /* A former opinion does not count where the room can be seen again. */
     for (int i = 0; i < N; i++) near[i] = c->opinion[(int)((evidence[i] < -.5f ? least(p[i], c->answer[i]) : p[i]) * 255.f)];
-    APART for (int i = 0; i < N; i++) {
+    PLACES(i, recent, near, y, before, differs, held, mask, p, evidence, other, hit, from_other, a.seen, b.seen, small) {
         const float now = most(recent[i] - 1.f, 0.f), net = near[i];
         /* A fast hand is blurred and pale. The network does not know it, but something moves there and it is not the room. */
         const float fast = 3.f * ramp(fabsf(y[i] - before[i]), 5.f, 15.f) * differs[i];
@@ -1022,7 +1065,7 @@ static void compare(Cut *c) {
         spread += many > 3;
     }
     float sure = 0.f, alone = 0.f;
-    for (int i = 0; i < N; i++) {
+    PLACES(i, small, p, recent, mask) {
         const float there = above(small[i], 0.f) * (float)(c->part[i] & c->looked[i] & !c->vague), known_as = most(above(p[i], .5f), above(recent[i], 0.f) * above(mask[i], .5f));
         sure += there * known_as; alone += there * (1.f - known_as);
     }
@@ -1030,7 +1073,7 @@ static void compare(Cut *c) {
     c->upset = upset ? c->upset + 1 : c->vague ? c->upset : 0;
     /* In a single picture the network may overlook somebody who is nevertheless there, and they must not fall apart. */
     const float doubtful = (float)(spread > 16 || c->upset > 1);
-    APART for (int i = 0; i < N; i++) {
+    PLACES(i, small, near, evidence) {
         const float with = pick(doubtful, least(small[i], near[i]), small[i]), without = least(near[i] + least(evidence[i], 0.f), -3.f);
         small[i] = pick((float)c->part[i], with, without);
     }
@@ -1038,7 +1081,7 @@ static void compare(Cut *c) {
     float *restrict news = c->box[3];
     for (int i = 0; i < N; i++) news[i] = c->news[i];
     const float settled = least(1.f, c->pictures / 60.f), steady = follow_light(c);
-    APART for (int i = 0; i < N; i++) {
+    PLACES(i, news, small, y, before, other, sum, evidence, mask, anchor, still, near, p) {
         /* What stays the same keeps its mask. That takes the flicker out of the edges, and leaves no trail behind a movement. But
          * nobody may lose a hand. It is small, and in front of a wall it may be as bright as the wall and only have another color. */
         const float hand = news[i] * (float)c->part[i] * above(small[i], 0.f), change = fabsf(y[i] - before[i]);
@@ -1054,32 +1097,7 @@ static void compare(Cut *c) {
         still[i] = pick(moved, 0.f, still[i] + 1.f);
         near[i] = most(p[i], mask[i]);
     }
-    /* Remember what has been seen. Close to a person the network overlooks feet and hands, so its no counts less there. But where
-     * somebody has been, and now is something else that is not a person, that is what was behind them. */
-    const float start = c->pictures <= START;
-    blur(near, other, 4);
-    APART for (int i = 0; i < N; i++) {
-        const float ay = a.y[i], au = a.cb[i], av = a.cr[i], ap = a.person[i], as = a.seen[i], by = b.y[i], bu = b.cb[i], bv = b.cr[i], bp = b.person[i], bs = b.seen[i], af = a.first[i], bf = b.first[i];
-        const float yy = y[i] / local[i], u = full(cb[i], local[i]) - blue, v = full(cr[i], local[i]) - red, same = hit[i];
-        /* A new view takes the place of the second one, or of the first one as long as there is none. */
-        const float in_b = pick(same, from_other[i], above(as, 0.f)), in_a = 1.f - in_b, na = as * most(same, in_b), nb = bs * most(same, in_a), learn = 1.f - held[i];
-        const float behind = pick(in_b, ramp(ap, .6f, .9f), ramp(bp, .6f, .9f)), person = most(p[i], .45f * ramp(other[i], .02f, .2f) * (1.f - behind));
-        const float share_a = pick(above(na, 3.5f), pick(above(na, 9.5f), .05f, .14f), pick(above(na, .5f), .35f, 1.f)) * in_a;
-        const float share_b = pick(above(nb, 3.5f), pick(above(nb, 9.5f), .05f, .14f), pick(above(nb, .5f), .35f, 1.f)) * in_b;
-        const float ay2 = ay + (yy - ay) * share_a, au2 = au + (u - au) * share_a, av2 = av + (v - av) * share_a, as2 = least(na + in_a, 250.f);
-        const float by2 = by + (yy - by) * share_b, bu2 = bu + (u - bu) * share_b, bv2 = bv + (v - bv) * share_b, bs2 = least(nb + in_b, 250.f);
-        const float ap1 = most(ap, 0.f), ap2 = pick(above(0.f, ap) * above(na, .5f), ap, ap1 + (person - ap1) * learn * most((float)c->fresh[i], pick(above(.5f, na), 1.f, (float)c->looked[i])) * least(share_a, pick(above(na, 25.f), .03f, 1.f)));
-        /* What has a new look here is told by nobody but the network itself. */
-        const float seen_now = (float)c->looked[i], fresh = (float)c->fresh[i], new_b = in_b * above(.5f, nb), told = pick(fresh, person, pick(seen_now, c->answer[i], .5f));
-        const float bp1 = most(bp, 0.f), bp2 = pick(above(0.f, bp) * above(nb, .5f), bp, pick(new_b, told, bp1 + (person - bp1) * learn * most(fresh, seen_now) * least(share_b, pick(above(nb, 25.f), .03f, 1.f))));
-        const float af2 = pick(in_a * above(.5f, na), start, af), bf2 = pick(in_b * above(.5f, nb), start, bf);
-        /* The view with less of a person is the room. A thing that has been moved belongs to the room after a moment. */
-        const float turn = most(above(bs2, 5.5f) * above(ap2 - .1f, bp2), above(bs2, 45.f) * above(.1f, bp2) * in_b);
-        a.y[i] = pick(turn, by2, ay2); a.cb[i] = pick(turn, bu2, au2); a.cr[i] = pick(turn, bv2, av2); a.person[i] = pick(turn, bp2, ap2); a.seen[i] = pick(turn, bs2, as2); a.first[i] = pick(turn, bf2, af2);
-        b.y[i] = pick(turn, ay2, by2); b.cb[i] = pick(turn, au2, bu2); b.cr[i] = pick(turn, av2, bv2); b.person[i] = pick(turn, ap2, bp2); b.seen[i] = pick(turn, as2, bs2); b.first[i] = pick(turn, af2, bf2);
-        small[i] = turn;
-    }
-    for (int i = 0; i < N; i++) if (small[i] > 0.f) c->fine[i] = 0;
+    learn_views(c);
     /* What still looks the same may stay. Perhaps it was only somebody who has come in and whom the network has not recognized yet. */
     if (c->upset == 3) {
         memset(c->fine, 0, sizeof c->fine);
@@ -1229,7 +1247,7 @@ static void wrists(Cut *c, uint8_t *to, uint8_t *room) {
     const float *mask = c->mask;
     float *restrict u = c->box[0], *restrict v = c->box[1], *restrict strong = c->box[2];
     uint8_t piece[N], vivid[N];                 /* piece: 0 nobody, 2 a large one, 3 a small one */
-    for (int i = 0; i < N; i++) {
+    PLACES(i, u, v, strong, c->cb, c->cr, mask) {
         u[i] = c->cb[i] - room[4 * i + 1]; v[i] = c->cr[i] - room[4 * i + 2]; strong[i] = u[i] * u[i] + v[i] * v[i];
         vivid[i] = (mask[i] >= .5f) & (strong[i] >= 40.f);
     }
@@ -1308,11 +1326,11 @@ static void refine(Cut *c, uint8_t *to, uint8_t *room) {
     for (int i = 0; i < N; i++) a[i] = y[i] * (1.f / 255);
     blur(a, box[0], AROUND);
     blur(mask, box[1], AROUND);
-    for (int i = 0; i < N; i++) { b[i] = a[i] * mask[i]; a[i] *= a[i]; }
+    PLACES(i, a, b, mask) { b[i] = a[i] * mask[i]; a[i] *= a[i]; }
     blur(a, box[2], AROUND);
     blur(b, box[3], AROUND);
     const float *restrict my = box[0], *restrict mm = box[1], *restrict yy = box[2], *restrict ym = box[3];
-    APART for (int i = 0; i < N; i++) {
+    PLACES(i, a, b, my, mm, yy, ym) {
         a[i] = (ym[i] - my[i] * mm[i]) / (yy[i] - my[i] * my[i] + .0006f);
         b[i] = mm[i] - a[i] * my[i];
     }
@@ -1322,7 +1340,7 @@ static void refine(Cut *c, uint8_t *to, uint8_t *room) {
     blur(mask, box[2], 5);
     blur(box[2], box[3], 5);
     const float *restrict soft = box[3];
-    APART for (int i = 0; i < N; i++) {
+    PLACES(i, slope, my, start, soft) {
         const float s = within(slope[i], -15.9f, 15.9f);
         to[4 * i] = (uint8_t)(255.f * within(slope[i] * my[i] + start[i], 0.f, 1.f) + .5f);
         to[4 * i + 1] = (uint8_t)(128.5f + 8.f * s);
@@ -1330,7 +1348,7 @@ static void refine(Cut *c, uint8_t *to, uint8_t *room) {
         to[4 * i + 3] = (uint8_t)(255.f * least(soft[i], 1.f) + .5f);
     }
     const View e = c->empty;
-    APART for (int i = 0; i < N; i++) {
+    PLACES(i, e.y, e.cb, e.cr, c->local, c->known) {
         room[4 * i] = (uint8_t)(within(e.y[i] * c->local[i], 0.f, 255.f) + .5f);
         room[4 * i + 1] = (uint8_t)(within(128.f + (e.cb[i] + c->shift[0] - 128.f) * c->local[i], 0.f, 255.f) + .5f);
         room[4 * i + 2] = (uint8_t)(within(128.f + (e.cr[i] + c->shift[1] - 128.f) * c->local[i], 0.f, 255.f) + .5f);
@@ -1428,6 +1446,7 @@ static void doubt(Cut *c) {
         const int row = r * W;
         int next[W + 1], wall[W], before = -1;
         next[W] = -1;
+        NEXT_ROW(c->known + row, a.seen + row, a.person + row, c->box[0] + row, c->p + row);
         /* In the first second nothing is known well yet, but where twice nobody has been anywhere near, that is the wall. */
         for (int x = 0; x < W; x++) wall[x] = c->known[row + x] > .5f || (c->pictures < NOW && a.seen[row + x] > 1.5f && a.person[row + x] < .05f && c->box[0][row + x] < .01f);
         for (int x = W - 1; x >= 0; x--) next[x] = wall[x] ? x : next[x + 1];
@@ -1507,6 +1526,75 @@ static void aim(Cut *c) {
         c->turn = many == 2 && !c->turn;
         c->next[0] = place[c->turn][0]; c->next[1] = place[c->turn][1];
     }
+}
+
+/* How dark and how bright the people are, in hundredths: what 3, 25, 50 and 97 of a hundred places stay below. -1 if there are too few. */
+static void brightness(const Cut *c, const uint8_t *people, int *to) {
+    enum { SOMEBODY = 24 };
+    static const float share[4] = {.03f, .25f, .5f, .97f};
+    int many = 0, tone[257] = {0};
+    for (int i = 0; i < N; i++) if (people[i] > 200) { tone[(int)c->y[i]]++; many++; }
+    for (int k = 0; k < 4; k++) {
+        if (many < SOMEBODY) { to[k] = -1; continue; }
+        const float at = share[k] * (many - 1);
+        int value = 0, below = tone[0];
+        while (below <= (int)at) below += tone[++value];
+        int next = value;
+        while (next < 255 && below <= (int)at + 1) below += tone[++next];
+        to[k] = (int)(100.f * (value + (next - value) * (at - (int)at)) + .5f);
+    }
+}
+
+/* One point for each column of the small picture, and what is beside them. */
+typedef struct { uint64_t left, right; } Row;
+_Static_assert(W == 128, "a row has two halves");
+ALWAYS Row both(Row a, Row b) { return (Row){a.left | b.left, a.right | b.right}; }
+ALWAYS Row wider(Row a) { return (Row){a.left | a.left << 1 | a.left >> 1 | a.right << 63, a.right | a.right >> 1 | a.right << 1 | a.left >> 63}; }
+static void grow(const Row *from, Row *to) {
+    for (int r = 0; r < H; r++) to[r] = wider(both(from[r], both(from[r ? r - 1 : 0], from[r < H - 1 ? r + 1 : r])));
+}
+
+/* Rectangles of two by two points that hold everything, as shares: left, top, right and bottom. Neighbors in a row are one. */
+static int rectangles(const Row *there, float *to) {
+    const double down = 1. / (H / 2);           /* the same last digit with every compiler */
+    int many = 0;
+    for (int r = 0; r < H / 2; r++) {
+        const Row row = both(there[2 * r], there[2 * r + 1]);
+        int from = -1;
+        for (int x = 0; x <= W / 2; x++) {
+            const int on = x < W / 2 && ((x < 32 ? row.left >> 2 * x : row.right >> (2 * x - 64)) & 3);
+            if (on && from < 0) from = x;
+            if (on || from < 0) continue;
+            to[0] = (float)from / (W / 2); to[1] = (float)(r * down); to[2] = (float)x / (W / 2); to[3] = (float)((r + 1) * down);
+            to += 4; many++; from = -1;
+        }
+    }
+    return many;
+}
+
+/* Where on the display something has to be drawn for these ``edges``, as ``framing.cells`` says it in far more time. The shadow falls ``right`` and
+ * ``down``, in points, and begins at ``faint``. ``alone`` and ``around`` have room for a rectangle in every second place of each row. */
+API void cut_cells(const uint8_t *edges, int flip, int right, int down, int faint, float *alone, float *around, int *many) {
+    Row people[H], shadow[H], more[H], falls[H];
+    for (int r = 0; r < H; r++) {
+        uint64_t a[2] = {0}, b[2] = {0};
+        for (int x = 0; x < W; x++, edges += 4) {
+            const int to = flip ? W - 1 - x : x;
+            a[to >> 6] |= (uint64_t)(edges[0] || edges[1] != 128) << (to & 63);
+            b[to >> 6] |= (uint64_t)(edges[3] >= faint) << (to & 63);
+        }
+        people[r] = (Row){a[0], a[1]}; shadow[r] = (Row){b[0], b[1]};
+    }
+    grow(people, more);
+    many[0] = rectangles(more, alone);
+    grow(more, people);
+    grow(shadow, falls);
+    for (int r = 0; r < H; r++) {
+        Row s = falls[r > down ? r - down : 0];
+        for (int k = 0; k < right; k++) { s.right = s.right << 1 | s.left >> 63; s.left = s.left << 1 | (s.left & 1); }
+        people[r] = both(people[r], s);
+    }
+    many[1] = rectangles(people, around);
 }
 
 API void cut_free(Cut *c) {
@@ -1596,7 +1684,7 @@ API int cut_find(Cut *c, const uint8_t *y, const uint8_t *cb, const uint8_t *cr,
 /* Second step: everything else, for the same picture and what has been ``found`` in it. ``colors`` gets both colors side by
  * side at half the size, ``edges`` and ``room`` what ``refine`` says, ``detail`` what the room looks like in the size of the display
  * (only for pictures of that size), ``people`` the mask, and ``facts`` the left, top, right and
- * bottom of the people, how bright they are, the noise of the camera in hundredths, and where to look next. Returns how
+ * bottom of the people, the noise of the camera in hundredths, their ``brightness``, and where to look next. Returns how
  * many points of the small picture are people. */
 API int cut_look(Cut *c, const uint8_t *y, const uint8_t *cb, const uint8_t *cr, int w, int h, int cw, int ch, const uint8_t *found, uint8_t *colors, uint8_t *edges,
                  uint8_t *room, uint8_t *detail, uint8_t *people, int *facts) {
@@ -1623,8 +1711,6 @@ API int cut_look(Cut *c, const uint8_t *y, const uint8_t *cb, const uint8_t *cr,
     if (w == FULL_W && h == FULL_H) { learn_detail(c, y); memcpy(detail, c->detail, FULL_N); }
     refine(c, edges, room);
     int many = 0, left = W, top = H, right = 0, bottom = 0;
-    float bright = 0.f, all = 1.f;
-    for (int i = 0; i < N; i++) { bright += c->mask[i] * c->y[i]; all += c->mask[i]; }
     for (int r = 0, i = 0; r < H; r++) {
         int first = W, last = -1;
         for (int x = 0; x < W; x++, i++) {
@@ -1638,9 +1724,10 @@ API int cut_look(Cut *c, const uint8_t *y, const uint8_t *cb, const uint8_t *cr,
         if (top == H) top = r;
         bottom = r + 1;
     }
-    facts[0] = left; facts[1] = top; facts[2] = right; facts[3] = bottom; facts[4] = (int)(bright / all); facts[5] = (int)(c->noise * 100.f);
+    facts[0] = left; facts[1] = top; facts[2] = right; facts[3] = bottom; facts[4] = (int)(c->noise * 100.f);
+    brightness(c, people, facts + 5);
     c->looks++;
     aim(c);
-    facts[6] = c->next[0]; facts[7] = c->next[1];
+    facts[9] = c->next[0]; facts[10] = c->next[1];
     return many;
 }

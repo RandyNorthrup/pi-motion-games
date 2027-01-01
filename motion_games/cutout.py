@@ -19,6 +19,8 @@ import sys
 import cv2
 import numpy as np
 
+from .framing import FAINT, FALLS
+
 log = logging.getLogger(__name__)
 
 SOURCE = Path(__file__).with_name("cutout.c")
@@ -203,6 +205,7 @@ class Cutout:
         library.cut_free.argtypes = library.cut_forget.argtypes = [C.c_void_p]
         library.cut_find.argtypes = [C.c_void_p] * 4 + [C.c_int] * 6 + [C.c_void_p]
         library.cut_look.argtypes = [C.c_void_p] * 4 + [C.c_int] * 4 + [C.c_void_p] * 7
+        library.cut_cells.restype, library.cut_cells.argtypes = None, [C.c_void_p] + [C.c_int] * 4 + [C.c_void_p] * 3
         weights = np.fromfile(WEIGHTS, "<f4")
         self.handle = library.cut_new(weights.ctypes.data, len(weights))
         if not self.handle:
@@ -210,7 +213,7 @@ class Cutout:
         self.people = np.zeros((SMALL_H, SMALL_W), np.uint8)  # where people are, from 0 to 255
         self.levels = 0.0, 1.0, 1.0            # what gives the people the whole range from dark to bright, see ``mirror.People``
         self.calm = 1.0                        # less than 1 if the camera picture is noisy
-        self._facts = (C.c_int * 8)()
+        self._facts = (C.c_int * 11)()
         self._part = 0, SMALL_W                # where the network looks next
 
     @staticmethod
@@ -234,20 +237,25 @@ class Cutout:
         out["light"][...] = planes[0]
         many = self.library.cut_look(self.handle, *self._planes(planes), found.ctypes.data, out["colors"].ctypes.data, out["edges"].ctypes.data,
                                      out["room"].ctypes.data, out["detail"].ctypes.data, self.people.ctypes.data, self._facts)
-        left, top, right, bottom, _, noise, *part = self._facts
-        self._part = tuple(part)
+        left, top, right, bottom, noise, *tones, start, wide = self._facts
+        self._part = start, wide
         if many < SOMEBODY:
             return None
-        self._level(planes[0])
+        if min(tones) >= 0:
+            self._level(*(tone / 25500 for tone in tones))
         self.calm = 1 / max(1.0, noise / 250)
         return max(0, left - 1) / SMALL_W, max(0, top - 1) / SMALL_H, min(SMALL_W, right + 1) / SMALL_W, min(SMALL_H, bottom + 1) / SMALL_H
 
-    def _level(self, light):
-        """Follow slowly how dark and how bright the people are."""
-        light = cv2.resize(light, (SMALL_W, SMALL_H), interpolation=cv2.INTER_AREA)[self.people > 200]
-        if len(light) < SOMEBODY:
-            return
-        dark, some, middle, bright = np.percentile(light, (3, 25, 50, 97)) / 255
+    def cells(self, edges, flip, size):
+        """The same as ``framing.cells``, in a fifth of the time."""
+        alone, around = (np.empty((SMALL_H * SMALL_W // 8, 4), np.float32) for _ in range(2))
+        many = (C.c_int * 2)()
+        right, down = (int(way * size * points + 0.5) for way, points in zip(FALLS, (SMALL_W, SMALL_H), strict=True))
+        self.library.cut_cells(np.ascontiguousarray(edges).ctypes.data, flip, right, down, int(FAINT * 255), alone.ctypes.data, around.ctypes.data, many)
+        return alone[:many[0]].copy(), around[:many[1]].copy()
+
+    def _level(self, dark, some, middle, bright):
+        """Follow slowly how dark and how bright the people are: what 3, 25, 50 and 97 percent of them stay below."""
         factor = min(1.7, max(1.0, 0.9 / max(0.1, bright - dark)))
         # Only as much black as the darkest needs: a dark face must not lose what is in it.
         black = max(0.0, min(0.6 * dark, bright - 0.92 / factor))
