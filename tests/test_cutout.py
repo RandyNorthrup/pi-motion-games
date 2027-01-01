@@ -589,13 +589,48 @@ def test_only_people_touch_things_and_the_switch_shows_the_room(studio, monkeypa
     assert not engine.is_alive()
 
 
-@pytest.mark.parametrize("fault", ["somebody pulls out the camera", "the network fails"])
-def test_people_come_back_after(studio, monkeypatch, fault):
-    film, opened, looks, find = Film(), [], iter(range(10**6)), Cutout.find
+class Gone(Camera):
+    """Sends its last picture, and then somebody pulls it out. Linux may take a while until it says so, and only then others can have it."""
+
+    def __init__(self, picture, raw, silent=0.0):
+        super().__init__(picture, raw, pictures=90)
+        self.silent, self.held = silent, True
+
+    def read(self):
+        found = super().read()
+        if not found[0]:
+            time.sleep(self.silent)
+        return found
+
+    def release(self):
+        super().release()
+        self.held = False
+
+
+@pytest.mark.parametrize("fault, openings", [
+    ("the camera fails for a moment", ["gone", "works"]),
+    ("somebody pulls out the camera and puts it back later", ["gone", "missing", "missing", "missing", "works"]),
+    ("the camera is pulled out and Linux says so late", ["gone late", "works"]),
+    ("another app has the camera", ["missing", "empty", "missing", "works"]),
+    ("the network fails", ["works", "works"]),
+])
+def test_people_come_back_after(studio, monkeypatch, fault, openings):
+    film, opened, looks, find, left = Film(), [], iter(range(10**6)), Cutout.find, iter(openings)
+    known = []
 
     def open_capture(_cam_id, _exposure=None, size=(320, 240), raw=False):
-        opened.append(time.monotonic())
-        return Camera(lambda t: film.picture(waving(t))[0], raw, pictures=90 if "camera" in fault and len(opened) == 1 else 10**6)
+        if any(camera.held for camera in known):        # the camera process itself still has it
+            how = "missing"
+        else:
+            how = next(left)
+        if how == "missing":
+            return SimpleNamespace(isOpened=lambda: False, read=lambda: (False, None), release=lambda: None)
+        picture = lambda t: film.picture(waving(t))[0]  # noqa: E731
+        if how.startswith("gone"):
+            known.append(Gone(picture, raw, 4.0 if "late" in how else 0.0))
+        if how in ("gone", "gone late", "works"):
+            opened.append(time.monotonic())
+        return known[-1] if how.startswith("gone") else Camera(picture, raw, pictures=0 if how == "empty" else 10**6)
 
     def look(engine, planes):
         if "network" in fault and next(looks) == 30:
@@ -615,7 +650,7 @@ def test_people_come_back_after(studio, monkeypatch, fault):
     engine = vision.VisionEngine(worker)
     engine.start()
     try:
-        for times in (1, 2):
+        for times in range(1, 1 + len([how for how in openings if how not in ("missing", "empty")])):
             assert wait_for(lambda: len(opened) == times)  # noqa: B023
             assert wait_for(lambda: studio.latest_people is not None and studio.latest_people.place and studio.latest_people.stamp > opened[-1])
     finally:
