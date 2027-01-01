@@ -1,4 +1,4 @@
-# Images, maps, sound and font
+# Images, maps, sound, font and network
 
 | What | Where | Source and terms |
 |---|---|---|
@@ -8,6 +8,9 @@
 | Clouds, noise, lights and shadows | `assets/world/clouds.jpg`, `assets/noise.png`, `gfx.py` | Computed. Part of this project |
 | Music and sound effects | `assets/audio` | Composed and synthesized by `scripts/build_audio.py`. Part of this project |
 | Lettering | `assets/fonts` | [Lilita One](https://fonts.google.com/specimen/Lilita+One) by Juan Montoreano, [SIL Open Font License 1.1](../motion_games/assets/fonts/OFL.txt). `scripts/build_letters.py` draws `letters.png` from it |
+| Network that finds people | `assets/person.bin` | [MediaPipe](https://github.com/google-ai-edge/mediapipe) Selfie Segmentation (landscape) by Google, [Apache License 2.0](../motion_games/assets/person-LICENSE.txt), as exported to ONNX in [onnx-community/mediapipe_selfie_segmentation_landscape](https://huggingface.co/onnx-community/mediapipe_selfie_segmentation_landscape). `scripts/build_person.py` has changed the file into a plain list of the same numbers |
+
+The program that runs the network, `cutout.c`, is part of this project. Two ideas in it come from others: [OST](https://github.com/RandyNorthrup/ost) (MIT) uses the same network and joins it with a picture of the empty room, and the order of the instructions in its innermost loop follows [XNNPACK](https://github.com/google/XNNPACK) (BSD).
 
 The melodies of the rainbow piano are traditional and in the public domain.
 

@@ -13,12 +13,15 @@ import pygame
 from .calibration import SCREEN_POINTS
 from .engine.render import FEW, Region, Renderer, Texture, corners, each, each_color
 from .letters import Letters
+from .mirror import Mirror, People
 from .vision import SCREEN_H, SCREEN_W
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 INK = (38, 24, 74)
 WHITE = (255, 255, 255)
 GOLD = (255, 209, 72)
+PINK = (255, 166, 226)          # of the nebula on the cover: what people can choose, and what they are told. No team has it, and gold is for points
+DEEP = (14, 6, 32)              # the edge of pink letters in front of a picture
 RED = (255, 92, 92)
 BLUE = (74, 152, 255)
 GREEN = (92, 214, 124)
@@ -100,13 +103,15 @@ class GfxEngine:
 
     def __init__(self, *, hidden=False, vsync=True):
         pygame.init()
-        self.ren = Renderer(hidden=hidden, vsync=vsync)
+        # Before the window: SDL shows an arrow with it, and moves it. On a display that is still off, because the app
+        # before us has crashed, that crashes the graphics driver of the Raspberry Pi, and only the plug helps then.
         pygame.mouse.set_visible(False)
+        self.ren = Renderer(hidden=hidden, vsync=vsync)
         # Scenes own their art. It leaves graphics memory together with them.
         self._images = weakref.WeakValueDictionary()
         self._layout = json.loads((ASSETS_DIR / "sheets.json").read_text(encoding="utf-8"))
         self.letters = Letters(self.ren, ASSETS_DIR / "fonts")
-        self._mirror = None
+        self.players = Mirror(self.ren)
         self.hands = None  # those who play by touch or with a controller (hands.py), as soon as somebody asks for them
         self._build_shapes()
 
@@ -248,13 +253,12 @@ class GfxEngine:
         patches(sheet, x, y, word.face, color, alpha, scale)
 
     # -- shared overlays ----------------------------------------------------------------
-    def mirror(self, rgb, alpha):
-        """Blend the player-facing camera over the scene."""
-        if self._mirror is None or (self._mirror.height, self._mirror.width) != rgb.shape[:2]:
-            self._mirror = Texture.from_array(self.ren, rgb)
+    def mirror(self, players, alpha=1.0, glass=None):
+        """Show the players in the scene: ``People``, who may see through themselves in some places, or the pale picture of their room."""
+        if isinstance(players, People):
+            self.players.draw(players, glass)
         else:
-            self._mirror.update(rgb)
-        self.draw(self._mirror, SCREEN_W / 2, SCREEN_H / 2, SCREEN_W, SCREEN_H, alpha=alpha)
+            self.players.room(players, alpha)
 
     def draw_alignment_grid(self, blobs):
         for i in range(5):
@@ -264,9 +268,9 @@ class GfxEngine:
         for x, y in SCREEN_POINTS:
             self.draw(self.ring, x, y, 46, color=GREEN)
         for b in blobs:
-            self.draw(self.ring, b.x, b.y, 34, color=GOLD)
-            self.line(b.x - 20, b.y, b.x + 20, b.y, GOLD)
-            self.line(b.x, b.y - 20, b.x, b.y + 20, GOLD)
+            self.draw(self.ring, b.x, b.y, 34, color=PINK)
+            self.line(b.x - 20, b.y, b.x + 20, b.y, PINK)
+            self.line(b.x, b.y - 20, b.x, b.y + 20, PINK)
 
     def draw_calibration_frame(self, dot, subtitle):
         self.ren.clear((16, 20, 28, 255))

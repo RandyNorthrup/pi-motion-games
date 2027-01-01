@@ -121,6 +121,16 @@ class Field:
         v = self._soft[self._cells(x, y, 2)] * 1.1
         return v[..., 1], v[..., 2]
 
+    def feel(self, x=None, y=None):
+        """``near``, ``push`` and ``velocity`` in one look, as five arrays. Without places it is the whole picture, in cells of 16 px."""
+        if x is None:
+            soft, flow = self._soft, cv2.resize(self.flow, (COARSE_W, COARSE_H), interpolation=cv2.INTER_AREA)
+        else:
+            row, column = self._cells(x, y, 2)
+            soft, flow = self._soft[row, column], self.velocity(x, y)
+            flow = np.stack(flow, -1)
+        return np.minimum(1.0, soft[..., 0] * 2.4), soft[..., 1] * 1.1, soft[..., 2] * 1.1, flow[..., 0], flow[..., 1]
+
     def covers(self, x, y, radius):
         """Share of a disc that is occupied, for buttons and tiles."""
         r = max(1, int(radius / CELL))

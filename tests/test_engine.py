@@ -1,14 +1,18 @@
 """The renderer, checked by looking at the pixels it produces."""
 
+import ast
 import gc
+from pathlib import Path
+import re
 
 import cv2
 import numpy as np
+import pygame
 import pytest
 
 from motion_games.engine import gl as G
 from motion_games.engine.render import READ_H, READ_W, Texture
-from motion_games.gfx import ASSETS_DIR
+from motion_games.gfx import ASSETS_DIR, GfxEngine
 from motion_games.overlays import ConnectCard, Messages
 
 
@@ -230,6 +234,20 @@ def test_the_connect_card_keeps_the_pictures_of_codes_that_stay(gfx, ways):
     assert len(pictures[1]) == 3 and all(pictures[1][text] is picture for text, picture in pictures[0].items())
 
 
+FUNCTIONS = "abs|ceil|clamp|cos|cross|degrees|distance|dot|exp|exp2|floor|fract|inversesqrt|length|log|log2|max|min|mix|mod|normalize|pow|radians|reflect|sign|sin|smoothstep|sqrt|step|tan"
+
+
+def test_no_shader_uses_the_name_of_a_function_for_something_else():
+    """Then the function is gone. Windows does not mind, but the Raspberry Pi refuses to draw anything."""
+    found, wrong = 0, []
+    for file in Path(ASSETS_DIR).parent.rglob("*.py"):
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and re.search(r"gl_FragColor|gl_Position|\bvec[234]\(", node.value):
+                found += 1
+                wrong += [(file.name, name) for name in re.findall(rf"\b({FUNCTIONS})\b(?!\s*\()", re.sub(r"//.*", "", node.value))]
+    assert found > 15 and not wrong
+
+
 def test_kept_quads_look_the_same_again(gfx):
     x = np.array([200.0, 640.0, 1000.0], np.float32)
 
@@ -245,3 +263,30 @@ def test_kept_quads_look_the_same_again(gfx):
     gfx.ren.repeat(kept)
     assert np.array_equal(first, gfx.ren.screenshot())
     assert first.max() > 100
+
+
+def test_the_chip_gets_the_picture_before_the_program_waits_for_the_display(gfx, monkeypatch):
+    """With the display of a Raspberry Pi, ``flip`` waits first and hands over afterwards."""
+    done, draw, hand_over = [], gfx.ren.gl.glDrawElements, gfx.ren.gl.glFlush
+    monkeypatch.setattr(gfx.ren.gl, "glDrawElements", lambda *how: (done.append("draw"), draw(*how)))
+    monkeypatch.setattr(gfx.ren.gl, "glFlush", lambda: (done.append("hand over"), hand_over()))
+    monkeypatch.setattr(pygame.display, "flip", lambda: done.append("wait"))
+    gfx.ren.clear()
+    gfx.rect(10, 10, 50, 50, (255, 0, 0))
+    gfx.ren.present()
+    assert done == ["draw", "hand over", "wait"]
+
+
+def test_the_arrow_of_the_system_is_gone_before_there_is_a_window(monkeypatch):
+    """With an arrow that moves while the display is off, the graphics driver of the Raspberry Pi crashes in the kernel."""
+    seen = []
+
+    def stop(**_more):
+        seen.append(pygame.mouse.get_visible())
+        raise RuntimeError("no window here")
+    monkeypatch.setattr("motion_games.gfx.Renderer", stop)
+    pygame.display.init()
+    pygame.mouse.set_visible(True)
+    with pytest.raises(RuntimeError):
+        GfxEngine(hidden=True)
+    assert seen == [False]

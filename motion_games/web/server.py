@@ -207,6 +207,7 @@ class Handler(BaseHTTPRequestHandler):
         self.json({
             "authenticated": session is not None, "role": session["role"] if session else None, "csrf": session["csrf"] if session else "",
             "player_pin_required": self.auth.player_pin_required, "wifi_ssid": wifi["ssid"], "setup_complete": self.studio.setup_complete,
+            "picture": self.studio.picture,
         })
 
     def get_catalog(self, _query):

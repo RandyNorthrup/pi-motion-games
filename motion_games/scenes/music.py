@@ -2,15 +2,18 @@
 
 import math
 
+import cv2
 import numpy as np
 
-from ..stage import GOLD, GREEN, RAINBOW, STAR, TAU, WHITE, H, Scene, W
+from ..mirror import People
+from ..stage import GOLD, GREEN, RAINBOW, STAR, TAU, WHITE, Aside, H, Scene, W
 
 
 class DrumStage(Scene):
     id, name, category = "drum_stage", "Drum Stage", "music"
     camera = "front"
     hint = "Hit the drums, or follow the star to play a beat"
+    banner = 270
     description = "A giant drum kit on a big stage. Play freely, or follow the star from drum to drum and learn four beats."
     accent = (255, 176, 74)
     music = ""
@@ -18,23 +21,28 @@ class DrumStage(Scene):
     KIT = ((4, "drum_hihat", 176, 424, 268, GOLD), (5, "drum_crash", 1090, 300, 300, GOLD), (2, "drum_tom_hi", 500, 336, 226, (255, 160, 60)),
            (2, "drum_tom_lo", 770, 336, 250, (255, 160, 60)), (6, "bongo", 208, 170, 250, (200, 130, 255)), (7, "tambourine", 872, 120, 170, (255, 214, 140)),
            (0, "drum_kick", 636, 556, 344, (255, 90, 90)), (1, "drum_snare", 352, 600, 262, (220, 235, 255)), (3, "drum_floor", 956, 586, 306, (80, 230, 210)))
+    # Where the drums stand for players who see themselves between them.
+    BESIDE = ((172, 420), (1096, 150), (386, 350), (900, 350), (168, 170), (900, 130), (420, 570), (168, 610), (1108, 560))
     # Places in the kit, in the order to hit them.
     BEATS = ((6, 0, 7, 0, 6, 0, 7, 1), (6, 6, 7, 6, 6, 6, 7, 1), (4, 5, 4, 8, 4, 5, 4, 1), (2, 2, 3, 3, 8, 8, 6, 1))
 
     def build(self):
         self.bg, self.sheet = self.gfx.backdrop("stage"), self.gfx.sheet("drums")
         self.since, self.power = np.full(len(self.KIT), 9.0), np.zeros(len(self.KIT))
+        self.x, self.y, self.size = (np.array([k[c] for k in self.KIT], float) for c in (2, 3, 4))
+        self.aside = Aside(len(self.KIT), (self.x, self.y))
         self.energy = 0.0
         self.beat, self.step, self.star = 0, 0, [W / 2, 300.0]
 
     def update(self, dt, room):
         self.since += dt
         self.energy = max(0, self.energy - 0.35 * dt)
-        x, y = np.array([k[2] for k in self.KIT]), np.array([k[3] for k in self.KIT])
-        size = np.array([k[4] for k in self.KIT])
-        hit = room.field.hit(x, y, size * 0.36)
+        self.aside.homes = np.array(self.BESIDE if isinstance(room.mirror, People) else [k[2:4] for k in self.KIT], float).T
+        self.aside.lead(dt, room.bodies, self.x, self.y, self.size, area=(130, 110, W - 130, H - 120))
+        hit = room.field.hit(self.x, self.y, self.size * 0.36)
         for i in np.flatnonzero((hit > 0.5) & (self.since > 0.2)):
-            _, sound, px, py, big, color = self.KIT[i]
+            _, sound, _, _, big, color = self.KIT[i]
+            px, py = self.x[i], self.y[i]
             self.since[i] = 0
             self.energy = min(1, self.energy + 0.12)
             self.sound.play(sound)
@@ -44,8 +52,8 @@ class DrumStage(Scene):
                 self.fx.confetti(self.random(100, W - 100), 90, 16)
             if i == self.BEATS[self.beat][self.step]:
                 self._follow(px, py)
-        _, _, px, py, big, _ = self.KIT[self.BEATS[self.beat][self.step]]
-        for axis, goal in ((0, px), (1, py - big * 0.12)):
+        drum = self.BEATS[self.beat][self.step]
+        for axis, goal in ((0, self.x[drum]), (1, self.y[drum] - self.size[drum] * 0.12)):
             self.star[axis] += (goal - self.star[axis]) * min(1, 12 * dt)
 
     def _follow(self, x, y):
@@ -67,8 +75,8 @@ class DrumStage(Scene):
         for k, (x, color) in enumerate(((250, (255, 90, 200)), (640, (255, 200, 90)), (1030, (90, 230, 230)))):
             swing = math.sin(self.age * (1.2 + self.energy) + k * 2.1) * 0.4
             gfx.draw(gfx.glow, x + swing * 260, 420, 560, 900, angle=swing * 0.5, color=color, alpha=0.10 + 0.4 * self.energy, additive=True)
-        for i, (cell, _, x, y, size, color) in enumerate(self.KIT):
-            t = self.since[i]
+        for i, (cell, _, _, _, size, color) in enumerate(self.KIT):
+            x, y, t = self.x[i], self.y[i], self.since[i]
             jolt = math.exp(-t * 9)
             metal = cell in (4, 5, 7)
             angle = math.sin(t * 26) * 0.16 * math.exp(-t * 4) if metal else 0.0
@@ -77,12 +85,14 @@ class DrumStage(Scene):
             if t < 0.6:
                 gfx.draw(gfx.glow, x, y, size * 2.1, color=color, alpha=0.8 * (1 - t / 0.6), additive=True)
             self.sheet.draw(cell, x, y + jolt * 12, size * (1 + 0.10 * jolt), size * (1 - 0.12 * jolt), angle=angle)
-        x, y = self.star
+
+    def signs(self, room):
+        gfx, (x, y) = self.gfx, self.star
         hop = abs(math.sin(self.age * 4)) * 26
         gfx.draw(gfx.glow, x, y - hop, 180, color=GOLD, alpha=0.7, additive=True)
         self.fx.ui.draw(STAR, x, y - hop, 88, angle=math.sin(self.age * 2) * 0.2)
         for k in range(len(self.BEATS[self.beat])):
-            gfx.draw(gfx.disc, W / 2 + (k - 3.5) * 34, 32, 22, color=GOLD if k < self.step else (74, 52, 110))
+            gfx.draw(gfx.disc, self.top.x + (k - 3.5) * 34, 32, 22, color=GOLD if k < self.step else (74, 52, 110))
 
 
 # Scale steps from middle C. All tunes are in the public domain.
@@ -99,6 +109,7 @@ class RainbowPiano(Scene):
     id, name, category = "rainbow_piano", "Rainbow Piano", "music"
     camera = "any"
     hint = "Walk on the keys, follow the star to play a song"
+    banner = 380
     description = "A floor piano for everyone. Play freely, or follow the bouncing star through five well-known songs."
     accent = (190, 150, 255)
     music = ""
@@ -190,14 +201,17 @@ class RainbowPiano(Scene):
             gfx.draw(gfx.disc, x, y, 30, 23, angle=-0.4, color=color, alpha=alpha)
             gfx.line(x + 12, y, x + 12, y - 48, color, alpha, 5)
             gfx.line(x + 12, y - 48, x + 30, y - 34, color, alpha, 7)
+
+    def signs(self, room):
+        gfx = self.gfx
         if not self.cheer:
             hop = abs(math.sin(self.age * 4)) * 34
             gfx.draw(gfx.glow, self.star[0], self.TOP + 128 - hop, 190, color=GOLD, alpha=0.7, additive=True)
             self.fx.ui.draw(STAR, self.star[0], self.TOP + 128 - hop, 92, angle=math.sin(self.age * 2) * 0.2)
         if self.age > 5:
-            gfx.plate(W / 2, 46, 420, 58, self.dark(), 0.85, 29)
-            gfx.text(self.title, W / 2, 46, 36, GOLD, fit=390)
-            gfx.rect(W / 2 - 170, 84, 340 * self.step / len(self.tune), 8, GREEN)
+            gfx.plate(self.top.x, 46, 420, 58, self.dark(), 0.85, 29)
+            gfx.text(self.title, self.top.x, 46, 36, GOLD, fit=390)
+            gfx.rect(self.top.x - 170, 84, 340 * self.step / len(self.tune), 8, GREEN)
 
 
 # Half a pixel to and fro softens old light evenly, and leaves it where it is.
@@ -300,8 +314,7 @@ class LightTrails(Scene):
             ren.points(self.gfx.spark, x, y, 16 * t + 6, color=color, alpha=0.6 * glow, additive=0.25)
         ren.draw_to(None)
         ren.fullscreen(self.show, self.canvas[0])
-        if room.mirror is not None:
-            self.gfx.mirror(room.mirror, room.mirror_alpha * 0.6)
+        self.mirror(room, 0.6)
 
 
 class GalaxyDance(Scene):
@@ -311,83 +324,111 @@ class GalaxyDance(Scene):
     description = "Thousands of stars swirl around you. Push a planet and it sings while it rolls through space."
     accent = (214, 150, 255)
     music = "space"
+    STARS = 1800
+    MIDDLE, LIMIT = np.array(((W / 2,), (H / 2,)), np.float32), np.array(((W * 0.62,), (H * 0.72,)), np.float32)
+    CELL, AROUND = 16, 160  # px: one cell of the course of the stars, and how far it goes beyond the edges of the picture
+    ACROSS, DOWN = (W + 2 * AROUND) // CELL, (H + 2 * AROUND) // CELL
+    ORDER, RINGED = np.arange(9), np.isin(np.arange(9), (6, 7))
 
     def build(self):
         self.bg, self.sheet = self.gfx.backdrop("galaxy"), self.gfx.sheet("planets")
-        n, rng = 1800, self.rng
+        n, rng = self.STARS, self.rng
         r, a = np.sqrt(rng.uniform(0.004, 1, n)) * 720, rng.uniform(0, TAU, n)
-        self.x, self.y = (W / 2 + np.cos(a) * r).astype(np.float32), (H / 2 + np.sin(a) * r * 0.75).astype(np.float32)
-        self.vx, self.vy = np.zeros((2, n), np.float32)
+        self.stars = np.array((W / 2 + np.cos(a) * r, H / 2 + np.sin(a) * r * 0.75), np.float32)
+        self.drift = np.zeros((2, n), np.float32)
         self.size = rng.uniform(5, 19, n).astype(np.float32)
         self.tint = np.array([(255, 240, 214), (190, 210, 255), (255, 190, 240), (170, 255, 236)], np.float32)[rng.integers(4, size=n)]
+        self.shine, self.wide = np.zeros((n, 1), np.uint32), np.zeros(n, np.float32)
+        self.swirl = self._swirl()
+        self.course = self.swirl.reshape(2, -1)
         self.radius = np.array([88, 44, 60, 62, 50, 92, 104, 82, 70.0])
         angle = np.arange(9) * TAU / 9
-        self.px, self.py = W / 2 + np.cos(angle) * 430, H / 2 + np.sin(angle) * 240
-        self.pv, self.pw = -np.sin(angle) * 40, np.cos(angle) * 40
+        self.places, self.speeds = np.array((W / 2 + np.cos(angle) * 430, H / 2 + np.sin(angle) * 240)), np.array((-np.sin(angle), np.cos(angle))) * 40
+        self.low, self.high = np.array((self.radius, self.radius)), np.array((W - self.radius, H - self.radius))
         self.turn, self.quiet = rng.uniform(0, TAU, 9), np.zeros(9)
         self.reach = np.where(np.arange(9)[:, None] < np.arange(9), (self.radius[:, None] + self.radius) * 0.9, -1)
+        self.felt = None
         self.half = 0
+        self.aside = Aside(9)
+        self._stars(0.0)
+        self._stars(0.0)
 
-    def update(self, dt, room):
-        f = room.field
-        # Every star moves in each frame, but takes a new course in every second one.
-        self.half = 1 - self.half
-        x, y, sx, sy = (values[self.half::2] for values in (self.x, self.y, self.vx, self.vy))
-        dx, dy = W / 2 - x, H / 2 - y
+    def _swirl(self):
+        """Which way stars are drawn at each place, as long as nobody is there."""
+        dy, dx = np.mgrid[:self.DOWN, :self.ACROSS].astype(np.float32) * self.CELL
+        dx, dy = W / 2 + self.AROUND - self.CELL / 2 - dx, H / 2 + self.AROUND - self.CELL / 2 - dy
         pull = 90 / np.sqrt(dx * dx + dy * dy * 1.6 + 9000)
-        near = f.near(x, y)
-        px, py = f.push(x, y)
-        vx, vy = f.velocity(x, y)
-        sx += (dx * pull * 0.45 + dy * pull * 1.1 + near * (vx * 5 - py * 1500) - sx * 0.7) * 2 * dt
-        sy += (dy * pull * 0.45 - dx * pull * 1.1 + near * (vy * 5 + px * 1500) - sy * 0.7) * 2 * dt
-        self.x += self.vx * dt
-        self.y += self.vy * dt
-        out = (np.abs(self.x - W / 2) > W * 0.62) | (np.abs(self.y - H / 2) > H * 0.72)
-        n = int(out.sum())
+        return np.stack((dx * pull * 0.45 + dy * pull * 1.1, dy * pull * 0.45 - dx * pull * 1.1))
+
+    def _stir(self, f):
+        """Work out what the people change of that. The camera is much slower than the display, so this is only needed now and then."""
+        near, px, py, vx, vy = f.feel()
+        edge = self.AROUND // self.CELL
+        stir = [cv2.copyMakeBorder(way, edge, edge, edge, edge, cv2.BORDER_REPLICATE) for way in (near * (vx * 5 - py * 1500), near * (vy * 5 + px * 1500))]
+        self.course = (self.swirl + stir).reshape(2, -1)
+
+    def _stars(self, dt):
+        """Every star moves in each frame, but takes a new course in every second one."""
+        self.half = 1 - self.half
+        middle = self.STARS // 2
+        some = slice(middle, None) if self.half else slice(middle)
+        place, drift = self.stars[:, some], self.drift[:, some]
+        column, row = ((place + self.AROUND) * (1 / self.CELL)).astype(np.intp)
+        drift += (self.course.take(row * self.ACROSS + column, 1, mode="clip") - drift * 0.7) * (2 * dt)
+        self.stars += self.drift * dt
+        out = np.logical_or.reduce(np.abs(place - self.MIDDLE) > self.LIMIT, 0)
+        n = np.count_nonzero(out)
         if n:
             a = self.random(0, TAU, n)
-            self.x[out], self.y[out] = W / 2 + np.cos(a) * self.random(20, 700, n), H / 2 + np.sin(a) * self.random(20, 400, n)
-            self.vx[out] = self.vy[out] = 0
-        self._planets(dt, f)
+            place[:, out] = W / 2 + np.cos(a) * self.random(20, 700, n), H / 2 + np.sin(a) * self.random(20, 400, n)
+            drift[:, out] = 0
+        glow = np.minimum(np.maximum(np.sqrt(drift[0] * drift[0] + drift[1] * drift[1]) * (1 / 260), 0.35), 1)
+        self.wide[some] = self.size[some] * (0.8 + glow * 0.7)
+        self.shine[some] = self.ren.tint(len(glow), self.tint[some], glow, 1.0)
 
-    def _planets(self, dt, f):
-        near = f.near(self.px, self.py)
-        px, py = f.push(self.px, self.py)
-        vx, vy = f.velocity(self.px, self.py)
-        self.pv += (px * near * 5200 + vx * near * 3.4 + (W / 2 - self.px) * 0.05 - self.pv * 0.35) * dt
-        self.pw += (py * near * 5200 + vy * near * 3.4 + (H / 2 - self.py) * 0.05 - self.pw * 0.35) * dt
+    def update(self, dt, room):
+        if room.news or self.felt is None:
+            self._stir(room.field)
+            near, px, py, vx, vy = room.field.feel(*self.places)
+            self.felt = near * (np.array((px, py)) * 5200 + np.array((vx, vy)) * 3.4), (near > 0.3) & (np.hypot(vx, vy) > 140)
+        self._stars(dt)
+        self._planets(dt, room.bodies)
+
+    def _planets(self, dt, bodies):
+        push, struck = self.felt
+        (x, y), (vx, vy) = self.places, self.speeds
+        self.speeds += (push + (self.MIDDLE - self.places) * 0.05 - self.speeds * 0.35) * dt
         self.quiet -= dt
-        for i in np.flatnonzero((near > 0.3) & (np.hypot(vx, vy) > 140) & (self.quiet < 0)):
+        for i in np.flatnonzero(struck & (self.quiet < 0)):
             self.quiet[i] = 0.7
             self.sound.play_chime(int(i) % 8)
-            self.fx.ring(self.px[i], self.py[i], (230, 200, 255), self.radius[i] * 3.2, 0.6)
-        gap_x, gap_y = self.px - self.px[:, None], self.py - self.py[:, None]
+            self.fx.ring(x[i], y[i], (230, 200, 255), self.radius[i] * 3.2, 0.6)
+        gap_x, gap_y = x - x[:, None], y - y[:, None]
         apart = np.hypot(gap_x, gap_y)
         for i, j in np.argwhere(apart < self.reach):  # planets bump into each other like marbles
             nx, ny = gap_x[i, j] / max(apart[i, j], 1), gap_y[i, j] / max(apart[i, j], 1)
-            into = (self.pv[i] - self.pv[j]) * nx + (self.pw[i] - self.pw[j]) * ny
+            into = (vx[i] - vx[j]) * nx + (vy[i] - vy[j]) * ny
             push = max(into, 0) + 12
-            self.pv[i] -= nx * push * 0.9
-            self.pw[i] -= ny * push * 0.9
-            self.pv[j] += nx * push * 0.9
-            self.pw[j] += ny * push * 0.9
+            vx[i] -= nx * push * 0.9
+            vy[i] -= ny * push * 0.9
+            vx[j] += nx * push * 0.9
+            vy[j] += ny * push * 0.9
             if into > 60 and self.quiet[i] < 0:
                 self.quiet[i] = 0.4
                 self.sound.play_chime(int(i + j) % 8)
-        low_x, low_y = self.radius, self.radius
-        self.pv = np.where(self.px < low_x, np.abs(self.pv), np.where(self.px > W - low_x, -np.abs(self.pv), self.pv))
-        self.pw = np.where(self.py < low_y, np.abs(self.pw), np.where(self.py > H - low_y, -np.abs(self.pw), self.pw))
-        self.px += self.pv * dt
-        self.py += self.pw * dt
-        self.turn += self.pv * dt / self.radius * 0.6
+        inwards = np.abs(self.speeds)
+        self.speeds[:] = np.where(self.places < self.low, inwards, np.where(self.places > self.high, -inwards, self.speeds))
+        self.places += self.speeds * dt
+        self.aside.lead(dt, bodies, x, y, self.radius * 2, area=(*self.low, *self.high), speeds=(vx, vy), gap=0.2)
+        self.turn += vx * dt / self.radius * 0.6
 
     def draw(self, room):
-        self.background(self.bg, room)
-        glow = np.clip(np.hypot(self.vx, self.vy) / 260, 0.35, 1)
-        self.ren.points(self.gfx.spark, self.x, self.y, self.size * (0.8 + glow * 0.7), color=self.tint, alpha=glow)
-        self.ren.sprites(self.gfx.glow, self.px, self.py, self.radius * 3.6, color=(200, 170, 255), alpha=0.35, additive=1.0)
-        ringed = np.isin(np.arange(9), (6, 7))
-        self.sheet.draw(np.arange(9), self.px, self.py, self.radius * 2, angle=np.where(ringed, np.sin(self.turn) * 0.3, self.turn))
+        self.ren.backdrop(self.bg)
+        self.ren.points(self.gfx.spark, *self.stars, self.wide, color=self.shine)
+        self.mirror(room)
+        x, y = self.places
+        self.ren.sprites(self.gfx.glow, x, y, self.radius * 3.6, color=(200, 170, 255), alpha=0.35, additive=1.0)
+        self.sheet.draw(self.ORDER, x, y, self.radius * 2, angle=np.where(self.RINGED, np.sin(self.turn) * 0.3, self.turn))
 
 
 SCENES = (DrumStage, RainbowPiano, LightTrails, GalaxyDance)

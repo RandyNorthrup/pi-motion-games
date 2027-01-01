@@ -309,6 +309,32 @@ def show(gfx, studio):
     return show, run
 
 
+def test_a_camera_that_only_wakes_up_is_no_fault(show, studio):
+    show, _ = show
+    show.open("menu")
+    start = show._started
+    studio.detected_cameras = [{"id": name, "label": name, "port": "", "place": name} for name in ("wall", "room")]
+    studio.active_cam_id, studio.latest_cam_ts = "wall", 0.0
+
+    def said(after, picture=None):
+        if picture is not None:
+            studio.latest_cam_ts = start + picture if picture else 0.0
+        show._look(STEP, start + after)
+        return "Check its cable" in studio.problem
+
+    # On a Raspberry Pi 3 the first picture came up to eleven seconds after the start.
+    assert not said(0) and not said(11) and not said(19.9)
+    assert said(20.1), "now it is really missing"
+    assert not said(21, 21)
+    assert not said(23, 21) and said(24, 21) and said(24, 0), "it was there, and somebody has pulled the plug"
+    assert not said(30, 30)
+    studio.cam_opened = start + 30.5        # the mirror view uses the other one, and that has to wake up as well
+    assert not said(31, 0) and not said(41) and said(52)
+    assert not said(53, 53)
+    studio.detected_cameras, studio.active_cam_id = [], None
+    assert said(54, 0), "nobody has to wait for a camera that is not there"
+
+
 def test_a_child_picks_a_game_plays_and_comes_back_without_a_phone(show, studio):
     show, run = show
     run(1.5)

@@ -6,12 +6,12 @@ import cv2
 import numpy as np
 
 from ..engine.render import Texture
-from ..gfx import ASSETS_DIR, Sheet
+from ..gfx import ASSETS_DIR, DEEP, Sheet
 from ..navigation import NIGHT, Spot, card, progress, stay
 from ..network import other_way
 from ..overlays import code_pictures
 from ..saver import Saver
-from ..stage import BLUE, FEET, GOLD, HAND, RED, WHITE, H, Scene, W, bounce, clamp, ease
+from ..stage import BLUE, FEET, GOLD, HAND, PINK, RED, WHITE, H, Scene, W, bounce, clamp, ease
 from ..turns import ANIMALS, animal
 
 PITCH, PICTURE, ROW = 259, 232, 318     # distance and size of the cards, and the middle of their row
@@ -31,9 +31,9 @@ class Menu(Scene):
     id, name, category = "menu", "All Games", "setup"
     camera = "any"
     description = "The menu on the picture. Stand on a game or touch it for a moment, and it starts."
-    accent = (255, 209, 72)
+    accent = PINK
     music = "calm"
-    floats = gentle = True
+    floats = gentle = over_players = True
 
     def build(self):
         from . import SCENES  # it lists this scene as well
@@ -135,7 +135,7 @@ class Menu(Scene):
         spot = stay([*cards, *self.arrows], room.field, dt, room.taps)
         if spot is None:
             return
-        self.fx.ring(spot.x, spot.y, GOLD, 420, 0.5)
+        self.fx.ring(spot.x, spot.y, PINK, 420, 0.5)
         if spot in self.arrows:
             self.sound.play("flip")
             self.turn(-1 if spot is self.arrows[0] else 1)
@@ -191,8 +191,7 @@ class Menu(Scene):
 
     def _draw_menu(self, room):
         self.ren.backdrop(self.sky, (0.62, 0.55, 0.85))
-        if room.mirror is not None:
-            self.gfx.mirror(room.mirror, room.mirror_alpha)
+        self.mirror(room)
         self._heading(room)
         touch = room.touch and not room.problem
         if self.game is None:
@@ -203,7 +202,7 @@ class Menu(Scene):
             if self.pages > 1:
                 for i in range(self.pages):
                     here = i == self.page
-                    self.gfx.draw(self.gfx.disc, W / 2 + (i - (self.pages - 1) / 2) * 30, 502, 18 if here else 12, color=GOLD if here else SOFT, alpha=1 if here else 0.6)
+                    self.gfx.draw(self.gfx.disc, W / 2 + (i - (self.pages - 1) / 2) * 30, 502, 18 if here else 12, color=PINK if here else SOFT, alpha=1 if here else 0.6)
             if touch:
                 self._show_how(room)
             if room.offer:
@@ -223,15 +222,15 @@ class Menu(Scene):
         if self.game is not None:
             title = self.game.name
         elif room.invited is not None:
-            title, how, color = f"{animal(room.invited)}, it is your turn!", "Pick a game on your phone" + (", or right here" if room.touch and not room.problem else ""), GOLD
+            title, how, color = f"{animal(room.invited)}, it is your turn!", "Pick a game on your phone" + (", or right here" if room.touch and not room.problem else ""), PINK
         elif room.problem or not room.touch:
             title, how, color = "Pick a game on your phone!" if self._by_phone(room) else "The next game starts soon!", room.problem, (255, 176, 120)
         else:
             title = "Pick a game!"
-        gfx.text(title, W / 2, 56, 68, GOLD, fit=1000)
+        gfx.text(title, W / 2, 56, 68, PINK, edge=DEEP, fit=1000)
         if room.invited is not None and self.game is None:
             for x in (90, W - 90):
-                gfx.draw(gfx.disc, x, 78, 128, color=GOLD)
+                gfx.draw(gfx.disc, x, 78, 128, color=PINK)
                 self.faces.draw(room.invited % len(ANIMALS), x, 78 + math.sin(self.age * 5) * 4, 112, flip=x > W / 2)
         if self.game is None and how:
             gfx.text(how, W / 2 + 26, 122, 34, color, fit=1000)
@@ -263,7 +262,7 @@ class Menu(Scene):
 
     def _arrow(self, spot, angle):
         gfx, press = self.gfx, spot.fill
-        gfx.plate(spot.x, spot.y, 88 + 10 * press, 150 + 14 * press, GOLD if press > 0.05 else NIGHT, 0.9, 44)
+        gfx.plate(spot.x, spot.y, 88 + 10 * press, 150 + 14 * press, PINK if press > 0.05 else NIGHT, 0.9, 44)
         gfx.draw(gfx.arrow, spot.x, spot.y, 68, angle=angle)
 
     def _teams(self):
@@ -331,7 +330,7 @@ class Menu(Scene):
 
     def _words(self, left, title, lines, wide):
         gfx = self.gfx
-        gfx.text(title, left, PHONES - 38, 42, GOLD, align=0, fit=wide)
+        gfx.text(title, left, PHONES - 38, 42, PINK, align=0, fit=wide)
         gfx.text(lines[0], left, PHONES + 10, 28, edge=None, align=0, fit=wide)
         gfx.text(lines[1], left, PHONES + 46, 28, SOFT, edge=None, align=0, fit=wide)
 

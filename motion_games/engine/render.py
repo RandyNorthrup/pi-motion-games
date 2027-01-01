@@ -38,6 +38,7 @@ _QUAD = struct.Struct("<" + "4f4B" * 4)
 _POINT_SIZE = 16
 _CORNERS_X = np.array([-0.5, 0.5, -0.5, 0.5], np.float32)
 _CORNERS_Y = np.array([-0.5, -0.5, 0.5, 0.5], np.float32)
+_OUTWARD = np.array([2, -2], np.float32)
 _WHITE = (255, 255, 255)
 _QUADS, _POINTS, _FULL, _GLOBE = range(4)  # kinds of commands
 
@@ -125,7 +126,7 @@ class Shader:
         self._check(gl.glGetProgramiv, gl.glGetProgramInfoLog, self.program, G.LINK_STATUS)
         self._locations = {}
         gl.glUseProgram(self.program)
-        for unit in range(4):
+        for unit in range(5):
             gl.glUniform1i(self.location(f"t{unit}"), unit)
 
     @staticmethod
@@ -346,6 +347,12 @@ class Renderer:
         self._waiting.append([target, clear, []])
         self._last = None
 
+    def echo(self, target):
+        """Repeat what is on the display so far on an offscreen target, usually a tiny one that shows the light of a scene."""
+        so_far = [command for place, _, commands in self._waiting if place is None for command in commands]
+        self._waiting += [target, self._background, self._shown + so_far], [None, None, []]
+        self._last = None
+
     def discard(self, names, framebuffer=False):
         (self._dead_targets if framebuffer else self._dead).extend(names)
 
@@ -465,14 +472,18 @@ class Renderer:
                 self._quad_rows[first:first + len(rows)] = rows
 
     def points(self, tex, x, y, size, *, color=_WHITE, alpha=1.0, additive=1.0):
-        """Draw unrotated square particles. This is the cheapest path on the Pi."""
+        """Draw unrotated square particles. This is the cheapest path on the Pi.
+
+        ``color`` may be the result of an earlier ``tint``, which then includes the transparency.
+        """
         n = len(x)
         first = self._reserve(_POINTS, tex.whole.name, n) if n else None
         if first is None:
             return
         v = self._point_floats[first:first + n]
         v[:, 0], v[:, 1], v[:, 2] = x, y, size
-        self._point_colors[first:first + n] = self.tint(n, color, alpha, additive)
+        ready = isinstance(color, np.ndarray) and color.dtype == np.uint32
+        self._point_colors[first:first + n] = color if ready else self.tint(n, color, alpha, additive)
 
     def patches(self, tex, x, y, shape, color, alpha=1.0, scale=1.0):
         """Draw a fixed group of quads around (x, y), from an (n, 4, 4) array of corners (x, y, u, v).
@@ -501,9 +512,20 @@ class Renderer:
         v[:, :3, 2:4], v[:, 3, 2:4] = uv, uv[:, 2]
         self._quad_colors[first:first + n] = self.tint(n, color, alpha, 0.0)
 
-    def fullscreen(self, shader, *textures, blend=False, rows=(0.0, 1.0), **uniforms):
-        """Run a full-screen effect over up to four textures, or only between two ``rows`` (0 top, 1 bottom)."""
-        self._note(_FULL, shader, self._sources(textures), blend, {**uniforms, "u_rows": rows})
+    def fullscreen(self, shader, *textures, blend=False, rows=(0.0, 1.0), cells=None, **uniforms):
+        """Run a full-screen effect over up to five textures, or only between two ``rows`` (0 top, 1 bottom).
+
+        ``cells`` are the only places where it runs, as (n, 4) shares of the picture: left, top, right and bottom.
+        """
+        some = None
+        if cells is not None:
+            n, first = len(cells), self._used[_QUADS]
+            if n == 0 or first + n > MAX_QUADS:
+                return
+            # Their corners lie among those of the quads, as places from -1 to 1. The buffer is sent only once in a frame.
+            self._quad_floats[first:first + n, :, :2] = corners(cells) * _OUTWARD - (1, -1)
+            self._used[_QUADS], some = first + n, (first, n)
+        self._note(_FULL, shader, self._sources(textures), blend, some, {**uniforms, "u_rows": rows})
 
     def backdrop(self, tex, tint=(1.0, 1.0, 1.0), rows=(0.0, 1.0)):
         """Copy an opaque image over the frame without blending."""
@@ -586,17 +608,23 @@ class Renderer:
             gl.glVertexAttribPointer(0, 3, G.FLOAT, 0, 16, None)
             gl.glVertexAttribPointer(2, 4, G.UNSIGNED_BYTE, 1, 16, 12)
 
-    def _run_fullscreen(self, shader, textures, blend, uniforms):
+    def _run_fullscreen(self, shader, textures, blend, some, uniforms):
         gl = self.gl
         self._use(shader)
         shader.set(u_flip=self._flip, **uniforms)
         for unit, texture in enumerate(textures):
             self.bind(unit, texture)
         (gl.glEnable if blend else gl.glDisable)(G.BLEND)
-        gl.glBindBuffer(G.ARRAY_BUFFER, self._full_vbo)
         self._arrays(0b001)
-        gl.glVertexAttribPointer(0, 2, G.FLOAT, 0, 0, None)
-        gl.glDrawArrays(G.TRIANGLE_STRIP, 0, 4)
+        if some is None:
+            gl.glBindBuffer(G.ARRAY_BUFFER, self._full_vbo)
+            gl.glVertexAttribPointer(0, 2, G.FLOAT, 0, 0, None)
+            gl.glDrawArrays(G.TRIANGLE_STRIP, 0, 4)
+        else:
+            gl.glBindBuffer(G.ARRAY_BUFFER, self._buffers[_QUADS])
+            gl.glVertexAttribPointer(0, 2, G.FLOAT, 0, 20, None)
+            gl.glBindBuffer(G.ELEMENT_ARRAY_BUFFER, self._index)
+            gl.glDrawElements(G.TRIANGLES, some[1] * 6, G.UNSIGNED_SHORT, some[0] * 12)
 
     def _run_globe(self, shader, textures, uniforms):
         gl = self.gl
@@ -644,6 +672,9 @@ class Renderer:
 
     def present(self):
         self.flush()
+        # SDL waits for the picture before this one to be on the display, and only then hands over what was drawn. On a Raspberry Pi the
+        # graphics chip would have nothing to do in that time, and then too little time. Measured there: up to 9 pictures per second more.
+        self.gl.glFlush()
         pygame.display.flip()
 
     # -- frame capture -------------------------------------------------------------

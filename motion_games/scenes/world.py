@@ -9,7 +9,7 @@ import numpy as np
 from ..engine.field import cell
 from ..engine.render import GLOBE_EYE, Texture
 from ..gfx import ASSETS_DIR
-from ..stage import GOLD, TAU, Game, H, Scene, W, bounce, clamp, ease
+from ..stage import GOLD, TAU, Aside, Game, H, Scene, Slide, W, bounce, clamp, ease
 
 WORLD = ASSETS_DIR / "world"
 # Postcard, landmark, place, one fact, and where its pin stands. Pins in
@@ -97,6 +97,7 @@ class PlanetEarth(Scene):
         self.free = True  # whether the finger that has opened the postcard is gone
         self.picture = None
         self.slide = 0.0
+        self.step = Slide(W / 2)
         self.halo = self._halo()
         turn = np.linspace(0, TAU, 49)
         rim = np.stack((np.cos(turn), np.sin(turn)), 1)
@@ -125,8 +126,9 @@ class PlanetEarth(Scene):
 
     def _place(self):
         move = float(ease(self.slide))
-        self.cx, self.cy = W / 2 - 330 * move, H / 2 + 6
-        self.radius = 322 - 62 * move
+        aside = self.step.x - W / 2  # for whoever stands in front of it
+        self.cx, self.cy = W / 2 - 330 * move + aside * (1 - move), H / 2 + 6
+        self.radius = 322 - 62 * move - 34 * min(1, abs(aside) / 250) * (1 - move)
         a, p = math.radians(self.lon), math.radians(self.lat)
         self.rotation = np.array(((math.cos(a), 0, -math.sin(a)), (-math.sin(p) * math.sin(a), math.cos(p), -math.sin(p) * math.cos(a)),
                                   (math.cos(p) * math.sin(a), math.sin(p), math.cos(p) * math.cos(a))))
@@ -182,6 +184,7 @@ class PlanetEarth(Scene):
             _, _, _, _, lon, lat = CARDS[self.card]
             self.lon += ((lon - self.lon + 180) % 360 - 180) * min(1, 2.4 * dt)
             self.lat += (clamp(lat, -50, 60) - self.lat) * min(1, 2.4 * dt)
+        self.step.lead(dt, room.bodies, H / 2, 380, 480, 310, W - 310)
         self._place()
         self._browse(dt, room, pace)
         self._cards(dt, room, pace)
@@ -258,12 +261,13 @@ class PlanetEarth(Scene):
         ren.backdrop(self.sky, (0.29, 0.26, 0.46))
         x, y, size, phase = self.stars
         ren.points(gfx.spark, (x - self.lon * 0.9) % W, y, size, alpha=0.35 + 0.5 * np.sin(self.age * 1.4 + phase) ** 2)
-        if room.mirror is not None:
-            gfx.mirror(room.mirror, room.mirror_alpha)
+        self.mirror(room)
         ren.mesh(self.halo, self.ring * self.radius * 1.02 + (self.cx, self.cy), self.ring / 2.8 + 0.5)
         ren.globe(self.shader, self.cx, self.cy, self.radius, self.rotation, *self.maps,
                   u_pick=float(self.pick), u_glow=min(1.0, self.glow * 1.6), u_drift=(self.age * 0.0016) % 1.0)
         self._pins()
+
+    def signs(self, room):
         if self.glow > 0 and self.pick and self.card is None:
             self._name(self.countries[self.pick])
         if self.card is not None:
@@ -393,6 +397,8 @@ class WorldExplorer(Scene):
         by_code = {c["code"]: c for c in self.map.countries.values()}
         self.pets = [(by_code[code], drawing) for code, drawing in WILDLIFE]
         self.joy = np.zeros(len(self.pets))
+        self.pet_x, self.pet_y = (np.array([home[axis] for home, _ in self.pets], float) for axis in "xy")
+        self.aside = Aside(len(self.pets), (self.pet_x, self.pet_y))  # an animal peeks out beside whoever stands on its country
         self.whale = [260.0, 610.0, 1.0]
         self.done = self.wait = 0.0
 
@@ -425,9 +431,11 @@ class WorldExplorer(Scene):
             entry[1] += dt
         self.labels = [e for e in self.labels if e[1] < 3.2]
         self.joy = np.maximum(0, self.joy - dt)
-        self.whale[0] += 14 * self.whale[2] * dt
-        if not 150 < self.whale[0] < 330:
-            self.whale[2] *= -1
+        self.aside.lead(dt, room.bodies, self.pet_x, self.pet_y, 62)
+        x, y, way = self.whale
+        way = 1.0 if x < 150 else -1.0 if x > 330 else way
+        x, y, *_ = room.bodies.lead(dt, x + 14 * way * dt, y + (610 - y) * 0.3 * dt, 0, 0, 34)
+        self.whale = [x, y, way]
         if len(self.seen) >= self.goal * 0.9 and not self.done:
             self.done = 0.01
             self.sound.play("win")
@@ -442,17 +450,18 @@ class WorldExplorer(Scene):
 
     def draw(self, room):
         self.map.draw(self.age)
-        if room.mirror is not None:
-            self.gfx.mirror(room.mirror, room.mirror_alpha)
+        self.mirror(room)
         gfx = self.gfx
         gfx.draw(gfx.shadow, self.whale[0], self.whale[1] + 26, 96, 30, alpha=0.4, color=(0, 30, 60))
         size = 62 + 26 * np.minimum(1, self.joy)
-        for (home, _), wide in zip(self.pets, size.tolist(), strict=True):
-            gfx.draw(gfx.shadow, home["x"], home["y"] + wide * 0.42, wide * 0.8, wide * 0.28, alpha=0.45, color=(20, 12, 40))
+        for x, y, wide in zip(self.pet_x, self.pet_y, size.tolist(), strict=True):
+            gfx.draw(gfx.shadow, x, y + wide * 0.42, wide * 0.8, wide * 0.28, alpha=0.45, color=(20, 12, 40))
         self.animals.draw(11, self.whale[0], self.whale[1] + math.sin(self.age * 1.4) * 4, 88, flip=self.whale[2] < 0)
-        for (home, drawing), wide, joy in zip(self.pets, size.tolist(), self.joy.tolist(), strict=True):
-            self.animals.draw(drawing, home["x"], home["y"] - abs(math.sin(joy * 7)) * 34 * min(1, joy), wide)
-        taken, names = [], []
+        for (_, drawing), x, y, wide, joy in zip(self.pets, self.pet_x, self.pet_y, size.tolist(), self.joy.tolist(), strict=True):
+            self.animals.draw(drawing, x, y - abs(math.sin(joy * 7)) * 34 * min(1, joy), wide)
+
+    def signs(self, room):
+        gfx, taken, names = self.gfx, [], []
         for country, age in reversed(self.labels):
             scale = float(bounce(age, 0.35)) * clamp((3.2 - age) * 4)
             wide = gfx.width(short(country), 44)
@@ -540,8 +549,9 @@ class MapQuest(Game):
 
     def draw(self, room):
         self.map.draw(self.age)
-        if room.mirror is not None:
-            self.gfx.mirror(room.mirror, room.mirror_alpha)
+        self.mirror(room)
+
+    def signs(self, room):
         for country, age in self.wrong:
             self.gfx.text(short(country), country["x"], country["y"], 34, (226, 232, 250), alpha=min(1, (1.5 - age) * 3))
         if self.playing and self.rest <= 0 and self.since > 6:
@@ -624,8 +634,9 @@ class CloudSweep(Scene):
     def draw(self, room):
         self.mask.update((self.wiped * 255).astype(np.uint8))
         self.ren.fullscreen(self.shader, self.picture, self.noise, self.mask, u_time=self.age % 1000)
-        if room.mirror is not None:
-            self.gfx.mirror(room.mirror, room.mirror_alpha * 0.6)
+        self.mirror(room, 0.6)
+
+    def signs(self, room):
         if self.found:
             _, title, place, fact, *_ = CARDS[self.at]
             show = clamp(self.found * 2) * clamp((9.6 - self.found) * 2)

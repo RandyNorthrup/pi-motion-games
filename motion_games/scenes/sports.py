@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from ..stage import BLUE, GOLD, GREEN, RED, TAU, WHITE, Game, H, W, bounce, clamp
+from ..stage import BLUE, GOLD, GREEN, RED, TAU, WHITE, Game, H, Slide, W, bounce, clamp
 
 
 class Duel(Game):
@@ -62,7 +62,7 @@ class Soccer(Duel):
     def ambient(self, dt, room):
         self._roll(dt, room, False)
 
-    def _run(self, dt):
+    def _run(self, dt, bodies):
         """The computer's striker gets behind the nearest ball and shoots at the left goal."""
         self.kicked += dt
         robot = self.robot
@@ -85,6 +85,7 @@ class Soccer(Duel):
         length = np.hypot(*way)
         step = way * min(1.0, pace * dt / max(length, 1e-3))
         robot += step
+        robot[:] = bodies.lead(dt, *robot, 0, 0, 60)[:2]
         robot[0], robot[1] = clamp(robot[0], self.LEFT + 60, self.RIGHT - 40), clamp(robot[1], self.TOP + 60, self.BOTTOM - 40)
         walked = np.hypot(*step)
         self.stride += walked * 0.045
@@ -108,7 +109,7 @@ class Soccer(Duel):
         f = room.field
         self.cheer = max(0, self.cheer - dt)
         if not self.versus_people:
-            self._run(dt)
+            self._run(dt, room.bodies)
         for side in (0, 1):
             ahead = min(self.balls, key=lambda b: abs(b["x"] - side * W))
             pace = 130 if self.versus_people or side else 100  # alone, the player defends as well
@@ -120,6 +121,7 @@ class Soccer(Duel):
         for ball in list(self.balls):
             if ball["wait"] > 0:
                 ball["wait"] -= dt
+                ball["x"], ball["y"], *_ = room.bodies.lead(dt, ball["x"], ball["y"], 0, 0, 34)
                 continue
             ball["kick"] -= dt
             x, y = ball["x"], ball["y"]
@@ -142,6 +144,7 @@ class Soccer(Duel):
             ball["vx"], ball["vy"] = ball["vx"] * limit, ball["vy"] * limit
             ball["x"] += ball["vx"] * dt
             ball["y"] += ball["vy"] * dt
+            ball["x"], ball["y"], ball["vx"], ball["vy"] = room.bodies.lead(dt, ball["x"], ball["y"], ball["vx"], ball["vy"], 34)
             ball["turn"] += ball["vx"] * dt / 40
             self._walls(ball, scoring)
 
@@ -243,6 +246,8 @@ class AirHockey(Duel):
                 if coming and np.hypot(*(self.puck - place)) < 150:
                     goal, rate = self.puck + (-30 if side else 30, 0), 9.0
             low, high = (W / 2 + self.MALLET, self.RIGHT - self.MALLET) if side else (self.LEFT + self.MALLET, W / 2 - self.MALLET)
+            if side and not self.versus_people:
+                goal[:] = room.bodies.lead(0.1, *goal, 0, 0, 60)[:2]
             goal = np.array([clamp(goal[0], low, high), clamp(goal[1], self.TOP + self.MALLET, self.BOTTOM - self.MALLET)])
             step = (goal - place) * min(1, rate * dt)
             if side and not self.versus_people:  # the computer has a speed limit
@@ -310,6 +315,11 @@ class AirHockey(Duel):
 
     def draw(self, room):
         self.background(self.bg, room)
+        if not self.versus_people:
+            self._mallet(1)
+
+    def signs(self, room):
+        """What everybody follows with their eyes, and the mallets in the hands of the players."""
         gfx = self.gfx
         if self.trail:
             t = np.array(self.trail)
@@ -318,9 +328,13 @@ class AirHockey(Duel):
         x, y = self.puck
         gfx.draw(gfx.shadow, x + 5, y + 9, 88 * grow, alpha=0.4, color=(20, 40, 90))
         self.sheet.draw(3, x, y, 92 * grow)
-        for side, (x, y) in enumerate(self.mallets):
-            gfx.draw(gfx.shadow, x + 9, y + 16, 156, 148, alpha=0.5, color=(20, 40, 90))
-            self.sheet.draw(1 + side, x, y, 128)
+        for side in range(1 + self.versus_people):
+            self._mallet(side)
+
+    def _mallet(self, side):
+        x, y = self.mallets[side]
+        self.gfx.draw(self.gfx.shadow, x + 9, y + 16, 156, 148, alpha=0.5, color=(20, 40, 90))
+        self.sheet.draw(1 + side, x, y, 128)
 
 
 def score_card(rolls):
@@ -400,6 +414,10 @@ class Bowling(Game):
     def deck(self, y):
         """Depth of a place among the pins, y meters behind the first pin."""
         return self.HEAD + y / 0.792 * (self.BACK - self.HEAD)
+
+    def needed(self, _room):
+        """The pins. The ball is in front of everybody."""
+        return ((W / 2, 298, 250, 132),) if self.playing else ()
 
     def ambient(self, dt, room):
         self.aim += (0.3 * math.sin(self.age) - self.aim) * min(1, 3 * dt)
@@ -529,8 +547,12 @@ class Bowling(Game):
             gfx.draw(gfx.shadow, x + 3, y + 1, size * 0.52, size * 0.15, alpha=0.5 * alpha, color=(40, 16, 0))
             base = size * 0.48
             self.sheet.draw(0, x + math.sin(angle) * base, y - math.cos(angle) * base - lift, size, angle=angle, alpha=alpha)
-        if self.ball and not drawn:
+
+    def signs(self, room):
+        """The ball in front of everybody until it reaches the pins, and where it will go."""
+        if self.ball and self.ball[1] <= self.deck(self.pins[:, 1].min()):  # the rest of its way it is behind a pin, see ``draw``
             self._draw_ball()
+        gfx = self.gfx
         if self.ball is None and self.rest <= 0:
             x, y, scale = self.place(self.aim, 1.2)
             for k in range(1, 9):  # dotted line of aim
@@ -608,6 +630,14 @@ class Pinball(Game):
         self.glow, self.lit = np.zeros(len(self.BUMPERS)), np.zeros(len(self.STARS))
         self.star_flash = np.zeros(len(self.STARS))
         self.balls, self.wait = [], 0.4
+
+    def needed(self, _room):
+        """What a ball may hit next. The table cannot make room for anybody, and the balls are in front of them."""
+        balls = [ball[:2] for ball in self.balls] if self.playing else []
+        # x, y, width, height, and from which distance on a ball may hit it
+        table = [(x, y, size * 1.9, size * 1.9, 280) for x, y, size, _ in self.BUMPERS] + [(x, y, 110, 110, 230) for x, y in self.STARS]
+        table += [(x + sign * 70, y, 230, 150, 360) for (x, y), sign in zip(self.PIVOTS, (1, -1), strict=True)]
+        return [thing[:4] for thing in table if any(math.dist(ball, thing[:2]) < thing[4] for ball in balls)]
 
     def start(self, room):
         self.balls, self.wait = [], 0.2
@@ -753,6 +783,10 @@ class Pinball(Game):
             cx, cy = x + sign * math.cos(self.angle[side]) * self.LENGTH * 0.46, y + math.sin(self.angle[side]) * self.LENGTH * 0.46
             gfx.draw(gfx.shadow, cx + 5, cy + 12, width, 62, angle=a, alpha=0.5, color=(10, 0, 30))
             self.sheet.draw(4, cx, cy, width, angle=a, flip=side == 1)
+
+    def signs(self, room):
+        """The balls roll over everything, or they would be lost."""
+        gfx = self.gfx
         for x, y, _, _, turn in self.balls:
             gfx.draw(gfx.shadow, x + 6, y + 10, self.RADIUS * 2.7, alpha=0.6, color=(10, 0, 30))
             self.sheet.draw(3, x, y, self.RADIUS * 2.3, angle=math.sin(turn) * 0.2)
@@ -768,6 +802,7 @@ class RobotBoxing(Duel):
     seconds = 90
     own_half = True
     PLACE = ((410, 470), (870, 470))
+    RANGE = ((190, 480), (800, 1090))  # as far as each of them steps aside for the players
 
     def build(self):
         self.bg, self.sheet = self.gfx.backdrop("ring"), self.gfx.sheet("robots")
@@ -777,6 +812,8 @@ class RobotBoxing(Duel):
         self.hurt, self.down = [0.0, 0.0], [0.0, 0.0]
         self.cool, self.brain, self.hand = [0.0, 0.0], 1.0, [0, 0]
         self.guard, self.lift, self.combo = [0.0, 0.0], [0.0, 0.0], [0, 0]
+        self.steps = [Slide(x) for x, _ in self.PLACE]
+        self.places = [list(place) for place in self.PLACE]
         self.plan = 0.0  # time until the computer's punch, which it shows beforehand
 
     def start(self, room):
@@ -814,6 +851,11 @@ class RobotBoxing(Duel):
             else:
                 self.plan = 0.45
 
+    def update(self, dt, room):
+        for place, step, (low, most) in zip(self.places, self.steps, self.RANGE, strict=True):
+            place[0] = step.lead(dt, room.bodies, 430, 300, 420, low, most)
+        super().update(dt, room)
+
     def _robots(self, dt, fists, scoring):
         for side in (0, 1):
             other = 1 - side
@@ -838,7 +880,7 @@ class RobotBoxing(Duel):
                 self.sound.play("swing")
 
     def _land(self, side, other, scoring):
-        x, y = self.PLACE[other]
+        x, y = self.places[other]
         spot = (x + (-50 if other else 50), y - 130)
         if self.guard[other] > 0 or min(self.punch[other]) < 0.16:
             self.combo[side] = 0
@@ -870,7 +912,8 @@ class RobotBoxing(Duel):
             self._robot(side)
 
     def _robot(self, side):
-        gfx, (x, y), sign = self.gfx, self.PLACE[side], 1 if side == 0 else -1
+        gfx, (x, y), sign = self.gfx, self.places[side], 1 if side == 0 else -1
+        reach = self.places[1][0] - self.places[0][0] - 190
         row = side * 3
         hurt, down = self.hurt[side], self.down[side]
         bob = math.sin(self.age * 4 + side * 2) * 7
@@ -889,7 +932,7 @@ class RobotBoxing(Duel):
         for k in (0, 1):
             p = self.punch[side][k]
             out = math.sin(min(p / 0.26, 1) * math.pi) if p < 0.26 else 0.0
-            gx = x + sign * (96 + k * 24 + out * 270) - (1 - k) * sign * 150 * (1 - out)
+            gx = x + sign * (96 + k * 24 + out * reach) - (1 - k) * sign * 150 * (1 - out)
             gy = y - 14 - out * 110 + bob * (1 if k else -1) + down * 30
             cover = self.lift[side] * (1 - out)  # both gloves in front of the face
             gx += (x + sign * (70 * k + 10) - gx) * cover

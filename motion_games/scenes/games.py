@@ -5,7 +5,7 @@ import math
 import numpy as np
 
 from ..engine.render import Texture
-from ..stage import GOLD, GREEN, RAINBOW, RED, TAU, WHITE, Flock, Game, H, W, bounce, clamp, ease
+from ..stage import GOLD, GREEN, RAINBOW, RED, TAU, WHITE, Aside, Flock, Game, H, Slide, W, bounce, clamp, ease
 
 
 class BalloonParty(Game):
@@ -23,6 +23,7 @@ class BalloonParty(Game):
         n = self.COUNT
         self.x, self.y, self.vx, self.vy, self.size, self.sway = np.zeros((6, n))
         self.kind, self.color = np.zeros(n, int), np.zeros((n, 3))
+        self.aside = Aside(n)
         for i in range(n):
             self._launch(i, self.random(-100, H + 200))
         self.gifts = []
@@ -44,6 +45,7 @@ class BalloonParty(Game):
         self.vy += (py * near * 900 + (-105 * faster * (150 / self.size) - self.vy) * 1.4) * dt
         self.x = np.clip(self.x + self.vx * dt, 40, W - 40)
         self.y += self.vy * dt
+        self.aside.lead(dt, room.bodies, self.x, self.y, self.size, area=(60, 60, W - 60, H - 60), only=(self.y > 0) & (self.y < H))
         for i in np.flatnonzero(self.y < -130):
             self._launch(i)
 
@@ -101,7 +103,7 @@ class SheepRoundup(Game):
         s.x = self.rng.uniform(80, self.WALL * 0.7, count).astype(np.float32)
         self.dark_wool = self.rng.random(count) < 0.15
         self.inside, self.panic = np.zeros(count, bool), np.zeros(count)
-        self.cleared = 0.0
+        self.cleared, self.aside = 0.0, Aside(count)
 
     def start(self, room):
         self.level = 0
@@ -129,6 +131,8 @@ class SheepRoundup(Game):
         ay += self.inside * np.sin(self.age * 0.3 + s.phase * 6) * 60
         before = s.x.copy()
         pace = s.steer(dt, ax, ay, top=np.where(self.panic > 0, 270, 26), low=0, turn=7, drag=1.4, edge=2600)
+        pasture = np.where(self.inside, self.WALL + 60, 60), 60, np.where(self.inside, W - 50, self.WALL - 60), H - 60
+        self.aside.lead(dt, room.bodies, s.x, s.y, 128, area=pasture, speeds=(s.vx, s.vy))
         blocked = ~((s.y > self.GATE[0]) & (s.y < self.GATE[1]))
         out = loose & (s.x > self.WALL - 34) & blocked
         s.x[out], s.vx[out] = self.WALL - 34, -40
@@ -163,6 +167,8 @@ class SheepRoundup(Game):
         hop = np.abs(np.sin(s.phase * 3)) * np.minimum(1, self.panic * 2) * 9
         self.ren.sprites(self.gfx.shadow, s.x + 8 + hop, s.y + 14 + hop, 124, 92, s.heading, color=(10, 44, 6), alpha=0.42)
         self.animals.draw(self.dark_wool * 4 + (s.phase * 2 % 4).astype(int), s.x, s.y, 128 + hop, angle=s.heading)  # a hop brings it closer
+
+    def signs(self, room):
         if self.playing and not self.inside.any() and self.clock > self.seconds - 14:
             x = self.WALL - 60 + math.sin(self.age * 5) * 16
             self.gfx.text("Gate", x - 110, H / 2, 46, GOLD)
@@ -189,6 +195,7 @@ class SweetMatch(Game):
         self.x, self.y, self.vx, self.vy, self.born, self.hold = np.zeros((6, 16))
         self.kind = np.zeros(16, int)
         self.goal, self.need, self.got, self.shown = 0, 5, 0, 0.0
+        self.aside, self.sign = Aside(16), Slide(W / 2)
         for i in range(16):
             self._place(i)
 
@@ -214,7 +221,8 @@ class SweetMatch(Game):
                 self._place(i, self.goal)
         self.sound.play("whoosh")
 
-    def _drift(self, dt):
+    def _drift(self, dt, room):
+        self.sign.lead(dt, room.bodies, 110, 480, 160, 310, W - 310)
         self.x += self.vx * dt
         self.y += self.vy * dt
         self.vx = np.where((self.x < 80) | (self.x > W - 80), np.sign(W / 2 - self.x) * np.abs(self.vx), self.vx)
@@ -224,14 +232,15 @@ class SweetMatch(Game):
         close = np.maximum(0, 126 - d) / d
         self.x += (dx * close).sum(1) * 0.2
         self.y += (dy * close).sum(1) * 0.2
+        self.aside.lead(dt, room.bodies, self.x, self.y, 122, area=(90, 210, W - 90, H - 80))
         self.born += dt
         self.hold -= dt
 
     def ambient(self, dt, room):
-        self._drift(dt)
+        self._drift(dt, room)
 
     def play(self, dt, room):
-        self._drift(dt)
+        self._drift(dt, room)
         self.shown += dt
         hit = (room.field.hit(self.x, self.y, 50) > 0.5) & (self.hold < 0)
         for i in np.flatnonzero(hit)[:3]:
@@ -262,12 +271,12 @@ class SweetMatch(Game):
 
     def hud(self):
         super().hud()
-        gfx, grow = self.gfx, float(bounce(self.shown, 0.5))
-        gfx.plate(W / 2, 132, 560, 92, self.dark(), 0.94, 46)
-        self.candy.draw(self.goal, W / 2 - 214, 130, 112 * grow, angle=math.sin(self.age * 3) * 0.12)
-        gfx.text(f"Collect the {self.NAMES[self.goal]}!", W / 2 + 30, 118, 38, GOLD, fit=390)
+        gfx, grow, x = self.gfx, float(bounce(self.shown, 0.5)), self.sign.x
+        gfx.plate(x, 132, 560, 92, self.dark(), 0.94, 46)
+        self.candy.draw(self.goal, x - 214, 130, 112 * grow, angle=math.sin(self.age * 3) * 0.12)
+        gfx.text(f"Collect the {self.NAMES[self.goal]}!", x + 30, 118, 38, GOLD, fit=390)
         for i in range(self.need):
-            gfx.draw(gfx.disc, W / 2 - 40 + i * 34, 154, 20, color=GREEN if i < self.got else (96, 78, 130))
+            gfx.draw(gfx.disc, x - 40 + i * 34, 154, 20, color=GREEN if i < self.got else (96, 78, 130))
 
 
 _LAVA = """
@@ -393,8 +402,7 @@ class LavaFloor(Game):
                              color=(60, 0, 0), alpha=(1 - sink[seen]) * 0.6)
             self.ren.sprites(self.rock, self.x[order][seen], self.y[order][seen], size[seen], size[seen] * 0.88, self.turn[order][seen],
                              color=tint[seen] if len(tint) > 1 else tint[0], alpha=1 - sink[seen] ** 3)
-        if room.mirror is not None:
-            self.gfx.mirror(room.mirror, room.mirror_alpha)
+        self.mirror(room)
         if self.burn > 0:
             self.gfx.rect(0, 0, W, H, (255, 60, 0), 0.25 * self.burn)
 
@@ -420,7 +428,10 @@ class PicnicPatrol(Game):
     def build(self):
         self.bg, self.bugs, self.meal = self.gfx.backdrop("picnic"), self.gfx.sheet("bugs"), self.gfx.sheet("picnic")
         self.queen = None
+        self.at_x, self.at_y = np.array([W / 2]), np.array([H / 2])  # the plate. It moves aside for whoever stands in front of it
+        self.plate = Aside(1, (self.at_x, self.at_y))
         n = self.MOST
+        self.aside = Aside(n)
         self.x, self.y, self.angle, self.speed, self.step, self.away = np.zeros((6, n))
         self.away[:] = -1
         self.kind = np.zeros(n, int)
@@ -442,22 +453,25 @@ class PicnicPatrol(Game):
         self.angle[i], self.away[i] = a + math.pi, -1
 
     def ambient(self, dt, room):
-        self._crawl(dt)
+        self._crawl(dt, room)
         self.wait -= dt
         if self.wait < 0 and (self.x > -500).sum() < 7:
             self.wait = 1.2
             self._spawn()
-        self.away = np.where((np.hypot(self.x - W / 2, self.y - H / 2) < 190) & (self.away < 0), 0, self.away)
+        self.away = np.where((np.hypot(self.x - self.at_x, self.y - self.at_y) < 190) & (self.away < 0), 0, self.away)
 
-    def _crawl(self, dt):
+    def _crawl(self, dt, room):
+        self.plate.lead(dt, room.bodies, self.at_x, self.at_y, 236, area=(150, 230, W - 150, H - 150))
         here = self.x > -500
         run = self.away >= 0
         self.away[run] += dt
-        goal = np.arctan2(H / 2 - self.y, W / 2 - self.x) + np.sin(self.age * 1.6 + np.arange(self.MOST) * 2.3) * 0.7 + np.pi * run
+        goal = np.arctan2(self.at_y - self.y, self.at_x - self.x) + np.sin(self.age * 1.6 + np.arange(self.MOST) * 2.3) * 0.7 + np.pi * run
         self.angle += ((goal - self.angle + math.pi) % TAU - math.pi) * min(1, 5 * dt)
         pace = np.where(run, 560, self.speed)
         self.x = np.where(here, self.x + np.cos(self.angle) * pace * dt, self.x)
         self.y += np.sin(self.angle) * pace * dt
+        # Somebody who stands in the way keeps them off, and they look for a way around.
+        self.aside.lead(dt, room.bodies, self.x, self.y, 100, only=here & ~run, speeds=np.zeros((2, self.MOST)))
         self.step += pace * dt * 0.09
         gone = here & run & ((np.abs(self.x - W / 2) > 760) | (np.abs(self.y - H / 2) > 480))
         self.x[gone] = -999
@@ -475,7 +489,7 @@ class PicnicPatrol(Game):
         if queen["gone"]:
             queen["gone"] += dt
             return
-        to_x, to_y = W / 2 - queen["x"], H / 2 - queen["y"]
+        to_x, to_y = self.at_x[0] - queen["x"], self.at_y[0] - queen["y"]
         far = math.hypot(to_x, to_y)
         queen["hold"] -= dt
         queen["speed"] += (74 - queen["speed"]) * min(1, 5 * dt)
@@ -499,7 +513,7 @@ class PicnicPatrol(Game):
         elif far < 110:
             queen["gone"], self.shake = 1e-3, 1.0
             self.bites = min(6, self.bites + 3)
-            self.award(-5, W / 2, H / 2 - 90, text="Yum!  -5")
+            self.award(-5, self.at_x[0], self.at_y[0] - 90, text="Yum!  -5")
             self.sound.play("munch")
 
     def _draw_queen(self):
@@ -508,7 +522,7 @@ class PicnicPatrol(Game):
         if size <= 0:
             return
         x, y = queen["x"], queen["y"]
-        angle = math.atan2(H / 2 - y, W / 2 - x) + queen["gone"] * 9
+        angle = math.atan2(self.at_y[0] - y, self.at_x[0] - x) + queen["gone"] * 9
         gfx.draw(gfx.shadow, x + 14, y + 22, size * 1.02, size * 0.8, angle=angle, alpha=0.45, color=(70, 10, 10))
         self.meal.draw(int(queen["step"]) % 4, x, y, size, angle=angle, color=WHITE if queen["hold"] < 0 else (255, 180, 170))
         width = 150 * queen["left"] / self.STRENGTH
@@ -517,7 +531,7 @@ class PicnicPatrol(Game):
             gfx.plate(x - 75 + width / 2, y - size * 0.62, width, 13, GOLD, 1.0, 6, shadow=False)
 
     def play(self, dt, room):
-        self._crawl(dt)
+        self._crawl(dt, room)
         self._reign(dt, room)
         self.shake = max(0, self.shake - 2 * dt)
         self.wait -= dt
@@ -530,21 +544,21 @@ class PicnicPatrol(Game):
             self.award((1, 3, 2)[self.kind[i]], self.x[i], self.y[i] - 30)
             self.fx.burst(self.x[i], self.y[i], GOLD, 10, 300, 26)
             self.sound.play("boing")
-        for i in np.flatnonzero(here & (np.hypot(self.x - W / 2, self.y - H / 2) < 70)):
+        for i in np.flatnonzero(here & (np.hypot(self.x - self.at_x, self.y - self.at_y) < 70)):
             self.away[i], self.shake = 0, 1.0
             self.bites = min(6, self.bites + 1)
-            self.award(-2, W / 2, H / 2 - 90, text="Yum!")
-            self.fx.burst(W / 2, H / 2, (255, 214, 190), 18, 340, 30)
+            self.award(-2, self.at_x[0], self.at_y[0] - 90, text="Yum!")
+            self.fx.burst(self.at_x[0], self.at_y[0], (255, 214, 190), 18, 340, 30)
             self.sound.play("munch")
 
     def draw(self, room):
         self.background(self.bg, room)
-        gfx = self.gfx
-        gfx.draw(gfx.shadow, W / 2 + 8, H / 2 + 16, 300, 270, alpha=0.5, color=(70, 10, 10))
-        gfx.draw(gfx.disc, W / 2, H / 2, 236, color=(252, 250, 246))
-        gfx.draw(gfx.ring, W / 2, H / 2, 214, color=(160, 200, 236), alpha=0.7)
+        gfx, x, y = self.gfx, self.at_x[0], self.at_y[0]
+        gfx.draw(gfx.shadow, x + 8, y + 16, 300, 270, alpha=0.5, color=(70, 10, 10))
+        gfx.draw(gfx.disc, x, y, 236, color=(252, 250, 246))
+        gfx.draw(gfx.ring, x, y, 214, color=(160, 200, 236), alpha=0.7)
         left = (4, 5, 5, 6, 6, 6, 7)[self.bites]  # whole, bitten, half, crumbs
-        self.meal.draw(left, W / 2 + math.sin(self.age * 40) * 9 * self.shake, H / 2, 176)
+        self.meal.draw(left, x + math.sin(self.age * 40) * 9 * self.shake, y, 176)
         i = np.flatnonzero(self.x > -500)
         if len(i):
             run = self.away[i] >= 0
@@ -572,6 +586,7 @@ class WhackAMole(Game):
         self.up, self.stay, self.hits, self.dizzy, self.hold = np.zeros((5, n))
         self.kind = np.zeros(n, int)
         self.hammer = np.full(n, 9.0)
+        self.unseen = np.zeros(n)  # seconds that somebody has been standing in front of a hole
         self.wait = 0.6
 
     def start(self, room):
@@ -579,7 +594,7 @@ class WhackAMole(Game):
         self.wait = 0.4
 
     def _pop(self, late=0.0):
-        free = np.flatnonzero((self.stay <= 0) & (self.up <= 0.02))
+        free = np.flatnonzero((self.stay <= 0) & (self.up <= 0.02) & (self.unseen <= 0))
         if len(free):
             i = self.rng.choice(free)
             rush = self.playing and self.clock < self.FINALE
@@ -587,7 +602,11 @@ class WhackAMole(Game):
             self.stay[i], self.hits[i], self.dizzy[i] = self.random(1.3, 2.2) * (1 - 0.45 * late), 2 if self.kind[i] > 3 else 1, 0
             self.sound.play("squeak")
 
-    def _move(self, dt):
+    def _move(self, dt, room):
+        x, y = np.array(self.SPOTS, float).T
+        size = np.where(y > 500, 200, 150)
+        self.unseen = np.where(room.bodies.hide(x, y - size * 0.4, size), self.unseen + dt, 0)
+        self.stay[self.unseen > 0.4] = 0  # nobody can see this mole, so it goes and another one comes
         self.stay -= dt
         self.dizzy = np.maximum(0, self.dizzy - dt)
         self.hold -= dt
@@ -596,14 +615,14 @@ class WhackAMole(Game):
         self.up = np.clip(self.up + np.where(want, 5.5, -4.5) * dt, 0, 1)
 
     def ambient(self, dt, room):
-        self._move(dt)
+        self._move(dt, room)
         self.wait -= dt
         if self.wait < 0:
             self.wait = 1.0
             self._pop()
 
     def play(self, dt, room):
-        self._move(dt)
+        self._move(dt, room)
         late = 1 - self.clock / self.seconds
         if self.clock < self.FINALE <= self.clock + dt:
             self.fx.word("Gold rush!", W / 2, H / 2 - 40, GOLD, 120, 1.8)
@@ -679,12 +698,15 @@ class FruitSlice(Game):
         self.fruit.clear()
         self.wait = 0.3
 
-    def _throw(self, bombs):
+    def _throw(self, bombs, bodies):
         rng = self.rng
         kind = 8 if bombs and rng.random() < 0.15 else int(rng.choice(list(self.HALF)))
-        x = rng.uniform(150, W - 150)
-        self.fruit.append([kind, x, H + 80, (W / 2 - x) * rng.uniform(0.15, 0.55), -rng.uniform(930, 1130), rng.uniform(0, TAU), rng.uniform(-3, 3),
-                           rng.uniform(140, 172)])
+        x, vx, vy = rng.uniform(150, W - 150, 6), rng.uniform(0.15, 0.55, 6), -rng.uniform(930, 1130, 6)
+        vx *= W / 2 - x
+        # Of some throws it takes the one that flies past the players, not behind them.
+        after = np.arange(1, 9)[:, None] * 0.28
+        best = bodies.hide(x + vx * after, H + 80 + vy * after + 430 * after**2, 150).sum(0).argmin()
+        self.fruit.append([kind, x[best], H + 80, vx[best], vy[best], rng.uniform(0, TAU), rng.uniform(-3, 3), rng.uniform(140, 172)])
 
     def _fall(self, dt):
         for group in (self.fruit, self.halves):
@@ -704,7 +726,7 @@ class FruitSlice(Game):
         self.wait -= dt
         if self.wait < 0:
             self.wait = 1.3
-            self._throw(False)
+            self._throw(False, room.bodies)
 
     def play(self, dt, room):
         self._fall(dt)
@@ -713,7 +735,7 @@ class FruitSlice(Game):
             late = 1 - self.clock / self.seconds
             self.wait = self.random(0.5, 1.3) * (1.1 - 0.5 * late)
             for _ in range(self.rng.integers(1, 3 + int(2 * late))):
-                self._throw(True)
+                self._throw(True, room.bodies)
         for b in room.blobs:
             if b.speed > 260:
                 self.trails.append([b.x, b.y, b.x - b.vx * 0.06, b.y - b.vy * 0.06, 1.0])

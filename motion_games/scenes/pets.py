@@ -5,7 +5,7 @@ import math
 import numpy as np
 
 from ..engine.render import Texture
-from ..stage import TAU, WHITE, Flock, H, Scene, W, clamp
+from ..stage import TAU, WHITE, Aside, Flock, H, Scene, W, clamp
 
 
 class CatAndMouse(Scene):
@@ -17,7 +17,7 @@ class CatAndMouse(Scene):
 
     def build(self):
         self.bg, self.animals = self.gfx.backdrop("livingroom"), self.gfx.sheet("critters")
-        self.mice = Flock(3, self.rng, speed=300, margin=110)
+        self.mice, self.aside = Flock(3, self.rng, speed=300, margin=110), Aside(3)
         self.pause, self.run, self.bend = np.zeros(3), self.random(0.5, 2, 3), np.zeros(3)
         self.caught = np.zeros(3)
         self.yarn = [420.0, 300.0, 0.0, 0.0, 0.0]
@@ -57,15 +57,16 @@ class CatAndMouse(Scene):
         ay = py * 15000 + np.cos(m.heading) * turn + np.sin(m.heading) * 200
         top = np.where(still, 0.5, np.where(scared, 620, 330))
         pace = m.steer(dt, ax, ay, top=top, low=np.where(still, 0, 170), turn=11, edge=2600)
+        self.aside.lead(dt, room.bodies, m.x, m.y, 170, speeds=(m.vx, m.vy))
         m.phase += dt * pace * 0.045
         for i in np.flatnonzero((f.hit(m.x, m.y, 26) > 0.6) & (self.caught <= 0)):
             self.caught[i] = 1.2
             self.sound.play("squeak")
             self.fx.star(m.x[i], m.y[i], 5)
             self.score += 1
-        self._roll(dt, f)
+        self._roll(dt, f, room.bodies)
 
-    def _roll(self, dt, f):
+    def _roll(self, dt, f, bodies):
         y = self.yarn
         near = float(f.near(y[0], y[1]))
         px, py = (float(v) for v in f.push(y[0], y[1]))
@@ -74,6 +75,7 @@ class CatAndMouse(Scene):
         y[3] += (py * near * 5200 + vy * near * 4 - y[3] * 0.9) * dt
         y[0] += y[2] * dt
         y[1] += y[3] * dt
+        y[:4] = bodies.lead(dt, *y[:4], 50)
         for axis, size in ((0, W), (1, H)):
             if not 70 < y[axis] < size - 70:
                 y[axis] = clamp(y[axis], 70, size - 70)
@@ -113,6 +115,7 @@ class PuppyPark(Scene):
         self.z, self.vz, self.turn = np.zeros(n), rng.uniform(200, 460, n), rng.uniform(0, TAU, n)
         self.rest, self.quiet = np.zeros(n), np.zeros(n)
         self.ducks = Flock(4, rng, speed=70, margin=110)
+        self.aside, self.behind = Aside(n), Aside(4)
 
     def update(self, dt, room):
         f = room.field
@@ -136,6 +139,7 @@ class PuppyPark(Scene):
         self.vy *= keep
         self.x += self.vx * dt
         self.y += self.vy * dt
+        self.aside.lead(dt, room.bodies, self.x, self.y, self.size, area=(90, 90, W - 90, H - 90), speeds=(self.vx, self.vy))
         self.vx = np.where(self.x < 80, np.abs(self.vx), np.where(self.x > W - 80, -np.abs(self.vx), self.vx))
         self.vy = np.where(self.y < 80, np.abs(self.vy), np.where(self.y > H - 80, -np.abs(self.vy), self.vy))
         self.vz -= 1100 * dt
@@ -154,6 +158,7 @@ class PuppyPark(Scene):
         ay = py * 9000 + np.where(np.arange(4) > 0, (lead_y - d.y) * 1.6, np.sin(self.age * 0.7) * 120)
         sx, sy, _ = d.spread(120)
         pace = d.steer(dt, ax + sx * 700, ay + sy * 700, top=np.where(scared, 340, 74), low=10, turn=6)
+        self.behind.lead(dt, room.bodies, d.x, d.y, 120, speeds=(d.vx, d.vy))
         d.phase += dt * pace * 0.05
 
     def draw(self, room):

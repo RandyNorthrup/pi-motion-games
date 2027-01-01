@@ -330,6 +330,12 @@ def test_a_phone_that_asks_without_end_is_slowed_down(monkeypatch, guest, other)
     assert len(naps) == count
 
 
+def test_the_page_leads_to_the_picture_of_pi_home(phone, studio):
+    assert phone().get("/api/auth/me").json["picture"] == ""
+    studio.picture = ":8082/"
+    assert phone().get("/api/auth/me").json["picture"] == ":8082/", "also before somebody has signed in: the picture asks for a proof of its own"
+
+
 def test_only_a_home_screen_ends_the_games(admin, studio):
     assert admin.post("/api/admin/home").code == 409 and studio.running and not admin.get("/api/status").json["home"]
     studio.home = True
