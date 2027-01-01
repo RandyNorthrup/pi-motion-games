@@ -265,6 +265,18 @@ def test_kept_quads_look_the_same_again(gfx):
     assert first.max() > 100
 
 
+def test_the_chip_gets_the_picture_before_the_program_waits_for_the_display(gfx, monkeypatch):
+    """With the display of a Raspberry Pi, ``flip`` waits first and hands over afterwards."""
+    done, draw, hand_over = [], gfx.ren.gl.glDrawElements, gfx.ren.gl.glFlush
+    monkeypatch.setattr(gfx.ren.gl, "glDrawElements", lambda *how: (done.append("draw"), draw(*how)))
+    monkeypatch.setattr(gfx.ren.gl, "glFlush", lambda: (done.append("hand over"), hand_over()))
+    monkeypatch.setattr(pygame.display, "flip", lambda: done.append("wait"))
+    gfx.ren.clear()
+    gfx.rect(10, 10, 50, 50, (255, 0, 0))
+    gfx.ren.present()
+    assert done == ["draw", "hand over", "wait"]
+
+
 def test_the_arrow_of_the_system_is_gone_before_there_is_a_window(monkeypatch):
     """With an arrow that moves while the display is off, the graphics driver of the Raspberry Pi crashes in the kernel."""
     seen = []

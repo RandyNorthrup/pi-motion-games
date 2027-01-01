@@ -28,7 +28,7 @@ _uptr, _iptr = C.POINTER(C.c_uint), C.POINTER(C.c_int)
 
 _SIGNATURES = {
     "glGetString": (C.c_char_p, _e), "glGetError": (_e,), "glViewport": (None, _i, _i, _i, _i),
-    "glClearColor": (None, _f, _f, _f, _f), "glClear": (None, _u), "glFinish": (None,),
+    "glClearColor": (None, _f, _f, _f, _f), "glClear": (None, _u), "glFinish": (None,), "glFlush": (None,),
     "glEnable": (None, _e), "glDisable": (None, _e), "glBlendFunc": (None, _e, _e), "glFrontFace": (None, _e),
     "glPixelStorei": (None, _e, _i), "glReadPixels": (None, _i, _i, _i, _i, _e, _e, _p),
     "glGenTextures": (None, _i, _uptr), "glDeleteTextures": (None, _i, _uptr), "glBindTexture": (None, _e, _u),

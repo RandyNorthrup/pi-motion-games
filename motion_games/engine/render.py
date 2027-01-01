@@ -672,6 +672,9 @@ class Renderer:
 
     def present(self):
         self.flush()
+        # SDL waits for the picture before this one to be on the display, and only then hands over what was drawn. On a Raspberry Pi the
+        # graphics chip would have nothing to do in that time, and then too little time. Measured there: up to 9 pictures per second more.
+        self.gl.glFlush()
         pygame.display.flip()
 
     # -- frame capture -------------------------------------------------------------
