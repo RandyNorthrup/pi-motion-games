@@ -651,6 +651,43 @@ def test_a_fast_hand_has_the_color_of_the_person_and_not_of_the_wall(gfx):
     assert np.median(veil[:, 0]) > 215 and np.median(veil[:, 1]) < 125
 
 
+def pieces(gfx, film, stamp):
+    """How large each piece of the people is that the display shows, in points of the camera picture, the largest one first."""
+    gfx.mirror(People(film.paper, None, 0.0), 1.0)
+    gfx.mirror(People(film.paper, film.place, stamp), 1.0)
+    gfx.ren.present()
+    seen = []
+    for tone in (0, 255):       # what lets both through is nobody
+        gfx.ren.clear((tone, tone, tone, 255))
+        gfx.ren.quad(gfx.players.bare.tex, 640, 360, 1280, 720)
+        seen.append(gfx.ren.screenshot().astype(int))
+        gfx.ren.present()
+    there = cv2.resize((255 - (seen[1] - seen[0]).mean(axis=2)).astype(np.uint8), (WIDE, HIGH), interpolation=cv2.INTER_AREA) > 127
+    return sorted(cv2.connectedComponentsWithStats(there.astype(np.uint8), connectivity=8)[2][1:, 4].tolist(), reverse=True)
+
+
+@pytest.mark.parametrize(("joint", "long"), [("gray", 5), ("nothing", 24)])
+def test_a_hand_is_not_in_the_air_beside_its_sleeve(gfx, joint, long):
+    """A blue sleeve and a hand that blur into each other are as gray as the wall, only darker, which looks like a shadow. And of the wrist
+    of a fast arm nothing at all is left. The hand was apart in 12 and in 14 of 14 pictures."""
+    film, apart, fine = Film(plain_wall()), [], 16
+    for t in range(24):
+        picture, mask = film.room.copy(), np.zeros((HIGH, WIDE), np.uint8)
+        figure(picture, mask, 300, 350, 300, ((195, 150 + 20 * np.sin(t / 5)), (300, 170)))
+        angle = 0.35 * np.sin(t / 4) - 0.25
+        shoulder, before, sleeve, behind, hand = (tuple(int(v * fine) for v in (330 + d * np.cos(angle), 140 + d * np.sin(angle))) for d in (0, 99, 105, 111, 117 + long))
+        cv2.line(picture, shoulder, sleeve, CLOTHES[0][0], 16, cv2.LINE_AA, 4)
+        if joint == "gray":
+            blurred = cv2.line(np.zeros_like(mask), before, behind, 255, 16, cv2.LINE_AA, 4) > 127
+            picture[blurred] = film.room[blurred] * 0.8
+        cv2.circle(picture, hand, 13 * fine, SKIN, -1, cv2.LINE_AA, 4)
+        film.taken += 1
+        film.place = film.engine.look(split(cv2.convertScaleAbs(cv2.add(cv2.blur(picture, (3, 3)).astype(np.float32), film.noise[t % 5]))), film.paper)
+        if t >= 10:
+            apart.append(len([size for size in pieces(gfx, film, 100.0 + t) if size > 80]) > 1)
+    assert sum(apart) <= 3
+
+
 def test_people_from_a_dim_room_get_the_whole_range_from_dark_to_bright(gfx):
     film = Film()
     for t in range(40):

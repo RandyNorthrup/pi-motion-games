@@ -1213,6 +1213,94 @@ static int faded(const Cut *c, int i) {
     return 0;
 }
 
+/* This place belongs to somebody for certain, whatever color it has. */
+static void certain(uint8_t *to, uint8_t *room, int i) {
+    to[4 * i] = to[4 * i] > 215 ? to[4 * i] : 215; to[4 * i + 1] = 128; room[4 * i + 3] = 0;
+}
+static int between(int whole, int k, int steps) { return (int)lroundf((float)(whole * k) / steps); }
+static int first_of(uint16_t *root, int k) { while (root[k] != k) k = root[k] = root[root[k]]; return k; }
+
+/* Where a blue sleeve and a hand blur into each other they add up to the gray of the wall, only darker. The shader would take that for a
+ * shadow, and the hand would be in the air beside its arm. And the wrist of a fast arm is so thin a veil that nothing at all is left of
+ * it. So a piece that is so close to somebody gets a way there. */
+static void wrists(Cut *c, uint8_t *to, uint8_t *room) {
+    enum { REACH = 7, SMALL = 80, LONGEST = 4, COLOR = 150 };
+    static const int across[4] = {1, W, W + 1, W - 1}, beside[3][2] = {{1, 1}, {1, 2}, {2, 1}};
+    const float *mask = c->mask;
+    float *restrict u = c->box[0], *restrict v = c->box[1], *restrict strong = c->box[2];
+    uint8_t piece[N], vivid[N];                 /* piece: 0 nobody, 2 a large one, 3 a small one */
+    for (int i = 0; i < N; i++) {
+        u[i] = c->cb[i] - room[4 * i + 1]; v[i] = c->cr[i] - room[4 * i + 2]; strong[i] = u[i] * u[i] + v[i] * v[i];
+        vivid[i] = (mask[i] >= .5f) & (strong[i] >= 40.f);
+    }
+    for (int r = 2; r < H - 2; r++) for (int i = r * W + 2; i < r * W + W - 2; i++) {
+        if (strong[i] > COLOR || !c->part[i]) continue;
+        for (int k = 0; k < 12; k++) {
+            const int j = i - beside[k % 3][0] * across[k / 3], l = i + beside[k % 3][1] * across[k / 3];
+            if (!(vivid[j] & vivid[l])) continue;
+            /* The color turns into another one here, or there is less of it than on both sides, and those are of different colors. */
+            const int turns = k % 3 == 0 && mask[i] > .5f && strong[i] < 60.f && u[j] * u[l] + v[j] * v[l] < 0.f;
+            const int weak = (k % 3 == 0 || mask[i] > .25f) && least(strong[j], strong[l]) > 2.5f * strong[i] && fabsf(u[j] - u[l]) + fabsf(v[j] - v[l]) > 10.f;
+            if (turns | weak) { certain(to, room, i); break; }
+        }
+    }
+    /* The pieces, from the runs of places in each row. */
+    uint16_t from[N / 2], upto[N / 2], root[N / 2], many[N / 2];
+    int runs = 0, above = 0;
+    memset(piece, 0, N);
+    for (int r = 0; r < H; r++) {
+        const int first = runs, end = r * W + W;
+        for (int i = r * W; i < end; i++) {
+            if (mask[i] <= .5f) continue;
+            from[runs] = (uint16_t)i;
+            while (i < end && mask[i] > .5f) i++;
+            upto[runs] = (uint16_t)i; root[runs] = (uint16_t)runs; many[runs] = 0;
+            while (above < first && upto[above] + W < from[runs]) above++;
+            for (int q = above; q < first && from[q] + W <= i; q++) {
+                const int one = first_of(root, q), other = first_of(root, runs);
+                root[one > other ? one : other] = (uint16_t)(one > other ? other : one);
+            }
+            runs++;
+        }
+        above = first;
+    }
+    for (int k = 0; k < runs; k++) many[first_of(root, k)] += upto[k] - from[k];
+    for (int k = 0; k < runs; k++) memset(piece + from[k], many[first_of(root, k)] > SMALL ? 2 : 3, upto[k] - from[k]);
+    /* The way to somebody with the fewest places that look like the wall. Along an arm it may be longer, past a head it would show the wall. */
+    for (int one = 0; one < runs; one++) {
+        if (root[one] != one || many[one] > SMALL) continue;
+        int places = 0;
+        float color = 0.f, best = LONGEST + 1.f;
+        for (int k = one; k < runs; k++) if (first_of(root, k) == one) for (int i = from[k]; i < upto[k]; i++) { c->todo[places++] = i; color += strong[i]; }
+        if (color < 60.f * places) continue;    /* nothing but a piece of the wall */
+        int start = 0, dx = 0, dy = 0;
+        for (int k = 0; k < places; k++) {
+            const int i = c->todo[k], x = i % W, r = i / W;
+            for (int y = r < REACH ? -r : -REACH; y <= REACH && r + y < H; y++) for (int e = x < REACH ? -x : -REACH; e <= REACH && x + e < W; e++) {
+                if (piece[i + y * W + e] != 2) continue;
+                const int steps = abs(e) > abs(y) ? abs(e) : abs(y);
+                float cost = .01f * (y * y + e * e) + .3f * (steps - 1);
+                for (int q = 1; q < steps && cost < best; q++) if (strong[i + between(y, q, steps) * W + between(e, q, steps)] < COLOR) cost += .7f;
+                if (cost < best) { best = cost; start = i; dx = e; dy = y; }
+            }
+        }
+        if (best > LONGEST) continue;
+        const int steps = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
+        /* Two places wide, as an arm is: on the side where more of it can be seen. And everything beside it that has a color. */
+        const int side = abs(dx) > abs(dy) ? W : 1;
+        float before = 0.f, behind = 0.f;
+        for (int pass = 0; pass < 2; pass++) for (int k = 0; k <= steps; k++) {
+            const int i = start + between(dy, k, steps) * W + between(dx, k, steps), j = i - side, l = i + side;
+            if (!pass) { if (j >= 0 && l < N) { before += strong[j]; behind += strong[l]; } continue; }
+            certain(to, room, i);
+            if (k == steps || j < 0 || l >= N) continue;
+            certain(to, room, before > behind ? j : l);
+            if (strong[j] > COLOR) certain(to, room, j);
+            if (strong[l] > COLOR) certain(to, room, l);
+        }
+    }
+}
+
 static void refine(Cut *c, uint8_t *to, uint8_t *room) {
     enum { AROUND = 1 };
     const float *restrict y = c->y, *restrict mask = c->mask;
@@ -1273,6 +1361,7 @@ static void refine(Cut *c, uint8_t *to, uint8_t *room) {
         const int i = c->gap[k];
         to[4 * i] = (uint8_t)most(to[4 * i], 255.f * mask[i]); to[4 * i + 1] = 128; room[4 * i + 3] = 0;
     }
+    wrists(c, to, room);
     between_legs(c, to, room);
 }
 
