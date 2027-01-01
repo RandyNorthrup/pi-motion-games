@@ -15,7 +15,7 @@ from motion_games.app import GONE, UNSEEN, Show
 from motion_games.bodies import Bodies
 from motion_games.cutout import HIGH, PICTURE, SMALL_H, SMALL_W, SOMEBODY, WIDE, Cutout, CutoutError, Decoder, fit, split
 from motion_games.engine.field import Field
-from motion_games.framing import CLOSEST, WHOLE, Framing, Part, cells
+from motion_games.framing import CLOSEST, WHOLE, Framing, Part, among, cells
 from motion_games.mirror import People
 from motion_games.player_camera import PlayerCamera, View
 from motion_games.simulation import CLOTHES, HAIR, SKIN, SimulatedVision, figure, living_room, mirrored
@@ -903,6 +903,13 @@ def test_raised_hands_stay_in_the_picture_with_air_above_them():
         stage.play(3, lambda _, how=how | hands: how)
         air = [(top / HIGH - part.top) / part.size for part in stage.parts[begin:]]
         assert max(stage.cut[begin:]) < 0.003 and min(air) > 0.05
+
+
+@pytest.mark.parametrize("many", [1, 2, 3, 10, 101])
+def test_the_share_of_a_few_numbers_is_the_same_as_with_numpy(many):
+    values = np.random.default_rng(many).normal(0, 9, many).tolist()
+    for share in (0.0, 0.1, 0.5, 0.93, 1.0):
+        assert among(values, share) == pytest.approx(np.percentile(values, 100 * share))
 
 
 def test_the_part_glides():
