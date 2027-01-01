@@ -15,7 +15,7 @@ from motion_games.app import GONE, UNSEEN, Show
 from motion_games.bodies import Bodies
 from motion_games.cutout import HIGH, PICTURE, SMALL_H, SMALL_W, SOMEBODY, WIDE, Cutout, CutoutError, Decoder, fit, split
 from motion_games.engine.field import Field
-from motion_games.framing import CLOSEST, WHOLE, Framing, Part, cells
+from motion_games.framing import CLOSEST, WHOLE, Framing, Part, among, cells
 from motion_games.mirror import People
 from motion_games.player_camera import PlayerCamera, View
 from motion_games.simulation import CLOTHES, HAIR, SKIN, SimulatedVision, figure, living_room, mirrored
@@ -312,6 +312,45 @@ def test_two_small_players_far_apart_are_both_there():
     assert np.mean([share for share, _ in together[60:]]) > 0.9 and min(share for share, _ in together[60:]) > 0.8
 
 
+@pytest.mark.parametrize("tall, changes, few", [(300, 0.4, 0), (80, 0, 3)])
+def test_it_tells_how_dark_and_how_bright_the_people_are(monkeypatch, tall, changes, few):
+    film, told, times = Film(), [], {True: 0, False: 0}
+    monkeypatch.setattr(film.engine, "_level", lambda *tones: told.append(tones))
+    for t in range(60):
+        told.clear()
+        film.show(waving(t, tall=tall, feet=300), light=1 + changes * float(np.sin(t / 5)))
+        light = cv2.resize(film.paper["light"], (SMALL_W, SMALL_H), interpolation=cv2.INTER_AREA)[film.engine.people > 200]
+        if film.place:
+            times[bool(told)] += 1
+            assert bool(told) == (len(light) >= SOMEBODY), "a few places say nothing about a person"
+        if told:
+            assert np.array(told[0]) * 255 == pytest.approx(np.percentile(light, (3, 25, 50, 97)), abs=1.01)
+    assert times[True] > 10 and times[False] >= few
+
+
+def edges_of(*places):
+    """Edges, as in a ``cutout.PICTURE``, with something at these places: (row, column, which of the four numbers, how much)."""
+    edges = np.zeros((SMALL_H, SMALL_W, 4), np.uint8)
+    edges[..., 1] = 128                                # no slope
+    for row, column, which, much in places:
+        edges[row, column, which] = much
+    return edges
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_the_engine_finds_the_places_that_hold_somebody_as_the_display_does(flip):
+    engine, dice = Cutout(), np.random.default_rng(5)
+    corners = [(row, column, which, much) for row in (0, 35, SMALL_H - 1) for column in (0, 63, 64, SMALL_W - 1) for which, much in ((0, 1), (1, 127), (3, 28), (3, 27), (2, 255))]
+    alone = [edges_of(corner) for corner in corners]
+    crowds = [edges_of(*zip(dice.integers(0, SMALL_H, many), dice.integers(0, SMALL_W, many), dice.choice([0, 1, 3], many), dice.integers(0, 256, many), strict=True))
+              for many in dice.integers(0, 400, 60)]
+    full = np.full((SMALL_H, SMALL_W, 4), 255, np.uint8)
+    for edges in [edges_of(), full, *alone, *crowds]:
+        size = dice.uniform(1 / CLOSEST, 1)
+        for ready, right in zip(engine.cells(edges, flip, size), cells(edges, flip, size), strict=True):
+            assert ready.dtype == right.dtype and np.array_equal(ready, right)
+
+
 def test_a_thing_that_looks_like_a_person_belongs_to_the_room():
     room, doll = living_room().copy(), np.zeros((HIGH, WIDE), np.uint8)
     figure(room, doll, 430, 345, 230, clothes=CLOTHES[2])
@@ -396,6 +435,27 @@ def test_a_camera_that_goes_away_ends_the_player_camera():
     camera.release()
     while camera.read()[0]:
         pass                                 # the last picture is still good
+
+
+def test_nobody_is_cut_out_of_another_picture():
+    """Somebody walks fast. Where the display shows them is where they are in this very picture, not in the one before."""
+    film, paper, off = Film(), np.zeros((), PICTURE), []
+    wall = cv2.cvtColor(film.room, cv2.COLOR_BGR2YCrCb)[..., 0].astype(np.int16)
+
+    def show(place, part, flip, **facts):
+        if place:
+            assert all(map(np.array_equal, facts["cells"], cells(paper["edges"], flip, part.size))), "and only these places are drawn"
+            there, cut = (np.nonzero(mask > 127) for mask in (small(np.uint8(np.abs(paper["light"] - wall) > 30) * 255), camera._cutout.people))
+            if len(there[1]) > SOMEBODY and len(cut[1]) > SOMEBODY:
+                off.append(abs(np.median(there[1]) - np.median(cut[1])))
+
+    def picture(t):
+        return film.picture(waving(t, x=100 + abs(440 - 8 * t % 880)))[0]
+
+    camera = PlayerCamera(Camera(picture), lambda: paper, show, gray=(160, 90), small=(320, 240))
+    assert wait_for(lambda: len(off) > 60)
+    camera.release()
+    assert np.median(off[20:]) < 1.5 and np.percentile(off[20:], 95) < 4, "in places of the small picture. The next picture is at least 1.6 away"
 
 
 def test_a_camera_may_need_a_while_for_its_first_picture(monkeypatch):
@@ -529,6 +589,76 @@ def test_only_people_touch_things_and_the_switch_shows_the_room(studio, monkeypa
     assert not engine.is_alive()
 
 
+class Gone(Camera):
+    """Sends its last picture, and then somebody pulls it out. Linux may take a while until it says so, and only then others can have it."""
+
+    def __init__(self, picture, raw, silent=0.0):
+        super().__init__(picture, raw, pictures=90)
+        self.silent, self.held = silent, True
+
+    def read(self):
+        found = super().read()
+        if not found[0]:
+            time.sleep(self.silent)
+        return found
+
+    def release(self):
+        super().release()
+        self.held = False
+
+
+@pytest.mark.parametrize("fault, openings", [
+    ("the camera fails for a moment", ["gone", "works"]),
+    ("somebody pulls out the camera and puts it back later", ["gone", "missing", "missing", "missing", "works"]),
+    ("the camera is pulled out and Linux says so late", ["gone late", "works"]),
+    ("another app has the camera", ["missing", "empty", "missing", "works"]),
+    ("the network fails", ["works", "works"]),
+])
+def test_people_come_back_after(studio, monkeypatch, fault, openings):
+    film, opened, looks, find, left = Film(), [], iter(range(10**6)), Cutout.find, iter(openings)
+    known = []
+
+    def open_capture(_cam_id, _exposure=None, size=(320, 240), raw=False):
+        if any(camera.held for camera in known):        # the camera process itself still has it
+            how = "missing"
+        else:
+            how = next(left)
+        if how == "missing":
+            return SimpleNamespace(isOpened=lambda: False, read=lambda: (False, None), release=lambda: None)
+        picture = lambda t: film.picture(waving(t))[0]  # noqa: E731
+        if how.startswith("gone"):
+            known.append(Gone(picture, raw, 4.0 if "late" in how else 0.0))
+        if how in ("gone", "gone late", "works"):
+            opened.append(time.monotonic())
+        return known[-1] if how.startswith("gone") else Camera(picture, raw, pictures=0 if how == "empty" else 10**6)
+
+    def look(engine, planes):
+        if "network" in fault and next(looks) == 30:
+            raise RuntimeError("the network fails")
+        return find(engine, planes)
+
+    monkeypatch.setattr(Cutout, "find", look)
+    monkeypatch.setattr(vision, "_open_v4l_capture", open_capture)
+    monkeypatch.setattr(vision, "discover_cameras", lambda *_args, **_options: [{"id": "drawn", "label": "drawn", "path": "none"}])
+    studio.apply({"view_mode": "mirror"})
+    studio.player_cam_id = studio.screen_cam_id = "drawn"
+    bridge = VisionProcess(studio)
+    worker = _WorkerState(bridge._shared, Pipe(bridge))
+    for name in SETTINGS:
+        setattr(worker, name, getattr(studio, name, None))
+    worker.scene_id = "koi_pond"
+    engine = vision.VisionEngine(worker)
+    engine.start()
+    try:
+        for times in range(1, 1 + len([how for how in openings if how not in ("missing", "empty")])):
+            assert wait_for(lambda: len(opened) == times)  # noqa: B023
+            assert wait_for(lambda: studio.latest_people is not None and studio.latest_people.place and studio.latest_people.stamp > opened[-1])
+    finally:
+        worker.running = False
+        engine.join(5)
+    assert not engine.is_alive() and not [thread.name for thread in threading.enumerate() if thread.name in ("player camera", "cut out people")]
+
+
 @pytest.mark.parametrize("flip", [False, True])
 def test_the_camera_process_works_out_what_people_hide_and_the_game_only_takes_it(studio, monkeypatch, flip):
     film, sent = Film(), []
@@ -538,7 +668,8 @@ def test_the_camera_process_works_out_what_people_hide_and_the_game_only_takes_i
     for t in range(12):
         paper = worker.paper()
         place = film.engine.look(split(film.picture(waving(t, x=150 + 20 * t))[0]), paper)
-        worker.show_people(place=place, part=Part(0.1, 0.2, 0.7), stamp=5.0 + t, flip=flip, levels=(0.0, 1.0, 1.0), calm=1.0)
+        ready = film.engine.cells(paper["edges"], flip, 0.7)
+        worker.show_people(place=place, part=Part(0.1, 0.2, 0.7), stamp=5.0 + t, flip=flip, levels=(0.0, 1.0, 1.0), calm=1.0, cells=ready)
     alone, before = Bodies(), None
     with monkeypatch.context() as patch:
         patch.setattr("motion_games.bodies.survey", lambda *_args: pytest.fail("the game has no time for that"))
@@ -903,6 +1034,13 @@ def test_raised_hands_stay_in_the_picture_with_air_above_them():
         stage.play(3, lambda _, how=how | hands: how)
         air = [(top / HIGH - part.top) / part.size for part in stage.parts[begin:]]
         assert max(stage.cut[begin:]) < 0.003 and min(air) > 0.05
+
+
+@pytest.mark.parametrize("many", [1, 2, 3, 10, 101])
+def test_the_share_of_a_few_numbers_is_the_same_as_with_numpy(many):
+    values = np.random.default_rng(many).normal(0, 9, many).tolist()
+    for share in (0.0, 0.1, 0.5, 0.93, 1.0):
+        assert among(values, share) == pytest.approx(np.percentile(values, 100 * share))
 
 
 def test_the_part_glides():

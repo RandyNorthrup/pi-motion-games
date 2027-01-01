@@ -96,7 +96,18 @@ def survey(mask, maps):
     np.divide((across, down), np.maximum(cv2.magnitude(across, down), 1e-3), out=maps["way"])
 
 
+def among(values, share):
+    """The value that this share of a few ``values`` stays below, as ``np.percentile`` tells it. For so few it takes much longer."""
+    values = sorted(values)
+    at = share * (len(values) - 1)
+    k = min(int(at), len(values) - 2)
+    return values[k] + (values[k + 1] - values[k]) * (at - k) if k >= 0 else values[0]
+
+
 class Framing:
+    """The part of the camera picture that the display shows. It works with plain numbers: to numpy, the few of a picture would be
+    hardly less work than large arrays, and a Raspberry Pi 3 has a dozen other things to do for each picture."""
+
     def __init__(self, closest=CLOSEST):
         self.closest = closest
         self.part = self._goal = WHOLE
@@ -129,20 +140,20 @@ class Framing:
     def _look(self, people, now):
         rows, columns = people.shape
         _, _, stats, middles = cv2.connectedComponentsWithStats(cv2.compare(people, 127, cv2.CMP_GT), connectivity=8)
-        real = stats[1:, cv2.CC_STAT_AREA] >= SOMEBODY
-        if not real.any():
+        real = [(*stat[:4], middle[0]) for stat, middle in zip(stats.tolist()[1:], middles.tolist()[1:], strict=True) if stat[cv2.CC_STAT_AREA] >= SOMEBODY]
+        if not real:
             return None
-        left, top, wide, high = (stats[1:][real, k] for k in range(4))
-        middle = middles[1:][real, 0] / columns
-        found = (now, int(real.sum()), high.max() / rows, left.min() / columns, top.min() / rows, (left + wide).max() / columns, (top + high).max() / rows,
-                 middle.min(), middle.max())
+        left, top, wide, high, middle = zip(*real, strict=True)
+        right, bottom = map(sum, zip(left, wide, strict=True)), map(sum, zip(top, high, strict=True))
+        found = (now, len(real), max(high) / rows, min(left) / columns, min(top) / rows, max(right) / columns, max(bottom) / rows,
+                 min(middle) / columns, max(middle) / columns)
         self._seen.append(found)
         return found
 
     def _decide(self, found, now):
-        seen = np.array(self._seen)
-        lately = seen[seen[:, 0] > now - SETTLE]
-        many = round(float(np.median(lately[:, 1])))
+        seen = self._seen
+        lately = [one for one in seen if one[0] > now - SETTLE]
+        many = round(among([one[1] for one in lately], 0.5))
         settled = now - self._seen[0][0] >= SETTLE
         if many != self._many and settled:
             self._many, self._pace = many, NEAR
@@ -167,11 +178,11 @@ class Framing:
 
     def _fit(self, seen):
         """The part that shows everybody who has been seen as large as possible."""
-        tall = float(np.percentile(seen[:, 2], 40))  # raised arms do not make anybody taller
-        left, top = np.percentile(seen[:, (3, 4)], 4, axis=0)
-        right, bottom = np.percentile(seen[:, (5, 6)], 96, axis=0)
+        _, _, height, left, top, right, bottom, _, _ = zip(*seen, strict=True)
+        tall = among(height, 0.4)  # raised arms do not make anybody taller
+        left, top, right, bottom = among(left, 0.04), among(top, 0.04), among(right, 0.96), among(bottom, 0.96)
         arm = ARMS * tall * 9 / 16
-        left, right = min(left - 0.02, seen[-1, 7] - arm), max(right + 0.02, seen[-1, 8] + arm)
+        left, right = min(left - 0.02, seen[-1][7] - arm), max(right + 0.02, seen[-1][8] + arm)
         left, right = max(0.0, left), min(1.0, right)
         size = max(tall / FILL, bottom - top + 0.05, right - left, 1 / self.closest)
         if size > 0.93:
